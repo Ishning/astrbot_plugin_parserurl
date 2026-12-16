@@ -71,7 +71,7 @@ def test_extract_initial_state_json_success(xhs_parser):
 def test_extract_initial_state_json_fail(xhs_parser):
     """测试提取失败时是否抛出异常"""
     bad_html = "<html><body><script>var a = 1;</script></body></html>"
-    with pytest.raises(ParseException, match="小红书分享链接失效或内容已删除"):
+    with pytest.raises(ParseException, match="小红书页面缺少初始数据"):
         xhs_parser._extract_initial_state_json(bad_html)
 
 def test_video_stream_priority():
@@ -156,3 +156,39 @@ async def test_parse_explore_video_success(xhs_parser):
         headers=xhs_parser.headers,
         proxy=None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_page", [
+    "<html><body></body></html>",
+    "<script>window.__INITIAL_STATE__={}</script>",
+    '<script>window.__INITIAL_STATE__={"noteData":}</script>',
+])
+async def test_discovery_retries_with_mobile_page_headers(xhs_parser, first_page):
+    url = "https://www.xiaohongshu.com/discovery/item/test"
+    note = {"data": {"noteData": {"title": "测试笔记"}}}
+    second_page = f'<script>window.__INITIAL_STATE__={json.dumps({"noteData": note})}</script>'
+    xhs_parser._session.get.return_value.__aenter__.return_value.status = 200
+    xhs_parser._session.get.return_value.__aenter__.return_value.text.side_effect = [
+        first_page, second_page,
+    ]
+
+    assert await xhs_parser._get_discovery_note(url) == note
+    requests = xhs_parser._session.get.call_args_list
+    assert [request.kwargs["headers"] for request in requests] == [
+        xhs_parser.ios_headers, xhs_parser.mobile_page_headers,
+    ]
+    assert "cookie" not in requests[1].kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_discovery_reports_missing_data_after_retry(xhs_parser):
+    url = "https://www.xiaohongshu.com/discovery/item/test"
+    response = xhs_parser._session.get.return_value.__aenter__.return_value
+    response.status = 200
+    response.text.return_value = "<html></html>"
+
+    with pytest.raises(ParseException, match="小红书页面未返回可解析的笔记数据"):
+        await xhs_parser._get_discovery_note(url)
+
+    assert xhs_parser._session.get.call_count == 2

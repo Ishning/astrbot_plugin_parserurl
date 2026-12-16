@@ -16,6 +16,14 @@ class XHSParser(BaseParser):
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="xhs", display_name="小红书")
 
+    mobile_page_headers: ClassVar[dict[str, str]] = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1"
+        ),
+        "Accept": "text/html,application/xhtml+xml,*/*",
+    }
+
     def __init__(self, config: PluginConfig, downloader: Downloader):
         super().__init__(config, downloader)
         self.mycfg = config.parser.xhs
@@ -45,7 +53,19 @@ class XHSParser(BaseParser):
     @handle("xhslink.com", r"xhslink\.com/[A-Za-z0-9._?%&+=/#@-]+")
     async def _parse_short_link(self, searched: re.Match[str]):
         url = f"https://{searched.group(0)}"
-        return await self.parse_with_redirect(url, self.ios_headers)
+        try:
+            redirect_url = await self.get_redirect_url(url, headers=self.ios_headers)
+            keyword, note = self.search_url(redirect_url)
+        except ParseException:
+            keyword = "xhslink.com"
+
+        if keyword != "xiaohongshu.com":
+            redirect_url = await self.get_final_url(url, headers=self.mobile_page_headers)
+            keyword, note = self.search_url(redirect_url)
+            if keyword != "xiaohongshu.com":
+                raise ParseException("小红书短链未跳转到笔记页面")
+
+        return await self.parse(keyword, note)
 
     # https://www.xiaohongshu.com/discovery/item/68e8e3fa00000000030342ec?app_platform=android&ignoreEngage=true&app_version=9.6.0&share_from_user_hidden=true&xsec_source=app_share&type=normal&xsec_token=CBW9rwIV2qhcCD-JsQAOSHd2tTW9jXAtzqlgVXp6c52Sw%3D&author_share=1&xhsshare=QQ&shareRedId=ODs3RUk5ND42NzUyOTgwNjY3OTo8S0tK&apptime=1761372823&share_id=3b61945239ac403db86bea84a4f15124&share_channel=qq
     @handle(
@@ -133,22 +153,27 @@ class XHSParser(BaseParser):
             url=url,
         )
 
-    async def parse_discovery(self, url: str):
-        async with self.session.get(
-            url,
-            headers=self.ios_headers,
-            allow_redirects=True,
-        ) as resp:
-            html = await resp.text()
+    async def _get_discovery_note(self, url: str) -> dict[str, Any]:
+        for headers in (self.ios_headers, self.mobile_page_headers):
+            async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
+                status = resp.status
+                if status == 200:
+                    try:
+                        state = self._extract_initial_state_json(await resp.text())
+                        note = state.get("noteData") if isinstance(state, dict) else None
+                        data = note.get("data") if isinstance(note, dict) else None
+                        note_data = data.get("noteData") if isinstance(data, dict) else None
+                        if isinstance(note_data, dict) and note_data:
+                            return note
+                    except (ParseException, json.JSONDecodeError):
+                        pass
+                logger.debug(f"小红书备用页面未提取到笔记数据 (HTTP {status})")
+        raise ParseException("小红书页面未返回可解析的笔记数据")
 
-        json_obj = self._extract_initial_state_json(html)
-        note_data = json_obj.get("noteData")
-        if not note_data:
-            raise ParseException("can't find noteData in json_obj")
-        preload_data = note_data.get("normalNotePreloadData", {})
-        note_data = note_data.get("data", {}).get("noteData", {})
-        if not note_data:
-            raise ParseException("can't find noteData in noteData.data")
+    async def parse_discovery(self, url: str):
+        discovery_note = await self._get_discovery_note(url)
+        preload_data = discovery_note.get("normalNotePreloadData", {})
+        note_data = discovery_note["data"]["noteData"]
 
         class Image(Struct):
             url: str
@@ -212,7 +237,7 @@ class XHSParser(BaseParser):
         pattern = r"window\.__INITIAL_STATE__=(.*?)</script>"
         matched = re.search(pattern, html)
         if not matched:
-            raise ParseException("小红书分享链接失效或内容已删除")
+            raise ParseException("小红书页面缺少初始数据")
 
         json_str = matched.group(1).replace("undefined", "null")
         return json.loads(json_str)
