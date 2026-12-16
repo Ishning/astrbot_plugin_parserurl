@@ -2,7 +2,9 @@ import json
 import re
 from typing import Any, ClassVar
 
-from msgspec import Struct, convert, field
+from aiohttp import ClientError
+from msgspec import Struct, ValidationError, convert, field
+from yarl import URL
 
 from astrbot.api import logger
 
@@ -15,6 +17,11 @@ from .base import BaseParser, ParseException, Platform, handle
 class XHSParser(BaseParser):
     # 平台信息
     platform: ClassVar[Platform] = Platform(name="xhs", display_name="小红书")
+
+    _short_hosts = frozenset({"xhslink.com", "www.xhslink.com"})
+    _note_hosts = frozenset({"xiaohongshu.com", "www.xiaohongshu.com"})
+    _max_redirects = 5
+    _redirect_statuses = (301, 302, 303, 307, 308)
 
     mobile_page_headers: ClassVar[dict[str, str]] = {
         "User-Agent": (
@@ -53,19 +60,48 @@ class XHSParser(BaseParser):
     @handle("xhslink.com", r"xhslink\.com/[A-Za-z0-9._?%&+=/#@-]+")
     async def _parse_short_link(self, searched: re.Match[str]):
         url = f"https://{searched.group(0)}"
+        for headers, max_hops in (
+            (self.ios_headers, 1),
+            (self.mobile_page_headers, self._max_redirects),
+        ):
+            current = url
+            for _ in range(max_hops):
+                try:
+                    location = await self.get_redirect_url(current, headers=headers)
+                    if location == current:
+                        break
+                    target = self._redirect_target(
+                        current, location, self._short_hosts | self._note_hosts
+                    )
+                except ParseException:
+                    break
+
+                current = str(target)
+                if target.host not in self._note_hosts:
+                    continue
+                try:
+                    keyword, note = self.search_url(current)
+                except ParseException:
+                    continue
+                if keyword == "xiaohongshu.com":
+                    return await self.parse(keyword, note)
+        raise ParseException("小红书短链未跳转到笔记页面")
+
+    @staticmethod
+    def _redirect_target(current: str, location: str, allowed_hosts: frozenset[str]) -> URL:
         try:
-            redirect_url = await self.get_redirect_url(url, headers=self.ios_headers)
-            keyword, note = self.search_url(redirect_url)
-        except ParseException:
-            keyword = "xhslink.com"
-
-        if keyword != "xiaohongshu.com":
-            redirect_url = await self.get_final_url(url, headers=self.mobile_page_headers)
-            keyword, note = self.search_url(redirect_url)
-            if keyword != "xiaohongshu.com":
-                raise ParseException("小红书短链未跳转到笔记页面")
-
-        return await self.parse(keyword, note)
+            target = URL(current).join(URL(location))
+            if (
+                target.scheme == "https"
+                and target.host in allowed_hosts
+                and target.user is None
+                and target.password is None
+                and target.port == 443
+            ):
+                return target
+        except ValueError:
+            pass
+        raise ParseException("小红书链接跳转到不支持的地址")
 
     # https://www.xiaohongshu.com/discovery/item/68e8e3fa00000000030342ec?app_platform=android&ignoreEngage=true&app_version=9.6.0&share_from_user_hidden=true&xsec_source=app_share&type=normal&xsec_token=CBW9rwIV2qhcCD-JsQAOSHd2tTW9jXAtzqlgVXp6c52Sw%3D&author_share=1&xhsshare=QQ&shareRedId=ODs3RUk5ND42NzUyOTgwNjY3OTo8S0tK&apptime=1761372823&share_id=3b61945239ac403db86bea84a4f15124&share_channel=qq
     @handle(
@@ -85,10 +121,7 @@ class XHSParser(BaseParser):
             return await self.parse_discovery(f"{xhs_domain}/discovery/item/{query}")
 
     async def parse_explore(self, url: str, xhs_id: str):
-        async with self.session.get(url, headers=self.headers) as resp:
-            html = await resp.text()
-            logger.debug(f"url: {resp.url} | status: {resp.status}")
-
+        html = await self._get_note_page(url, self.headers)
         json_obj = self._extract_initial_state_json(html)
 
         # ["note"]["noteDetailMap"][xhs_id]["note"]
@@ -153,75 +186,58 @@ class XHSParser(BaseParser):
             url=url,
         )
 
-    async def _get_discovery_note(self, url: str) -> dict[str, Any]:
+    async def _get_note_page(self, url: str, headers: dict[str, str]) -> str:
+        current = str(self._redirect_target(url, url, self._note_hosts))
+        for _ in range(self._max_redirects + 1):
+            async with self.session.get(current, headers=headers, allow_redirects=False) as resp:
+                if resp.status == 200:
+                    return await resp.text()
+                location = resp.headers.get("Location")
+                if resp.status not in self._redirect_statuses or not location:
+                    raise ParseException(f"小红书笔记页面请求失败 (HTTP {resp.status})")
+                current = str(self._redirect_target(current, location, self._note_hosts))
+        raise ParseException("小红书笔记页面重定向次数过多")
+
+    async def _get_discovery_note(
+        self, url: str
+    ) -> tuple[DiscoveryNote, DiscoveryPreload | None]:
+        last_error = None
         for headers in (self.ios_headers, self.mobile_page_headers):
-            async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
-                status = resp.status
-                if status == 200:
-                    try:
-                        state = self._extract_initial_state_json(await resp.text())
-                        note = state.get("noteData") if isinstance(state, dict) else None
-                        data = note.get("data") if isinstance(note, dict) else None
-                        note_data = data.get("noteData") if isinstance(data, dict) else None
-                        if isinstance(note_data, dict) and note_data:
-                            return note
-                    except (ParseException, json.JSONDecodeError):
-                        pass
-                logger.debug(f"小红书备用页面未提取到笔记数据 (HTTP {status})")
-        raise ParseException("小红书页面未返回可解析的笔记数据")
+            try:
+                state = self._extract_initial_state_json(
+                    await self._get_note_page(url, headers)
+                )
+                note = state.get("noteData") if isinstance(state, dict) else None
+                data = note.get("data") if isinstance(note, dict) else None
+                if not isinstance(data, dict):
+                    continue
+
+                note_data = convert(data.get("noteData"), type=DiscoveryNote)
+                preload_data = note.get("normalNotePreloadData")
+                preload = None
+                if note_data.video_url and preload_data:
+                    preload = convert(preload_data, type=DiscoveryPreload)
+                return note_data, preload
+            except (
+                ClientError,
+                TimeoutError,
+                UnicodeError,
+                ParseException,
+                json.JSONDecodeError,
+                ValidationError,
+            ) as error:
+                last_error = error
+                logger.debug(f"小红书备用页面解析失败: {type(error).__name__}")
+        raise ParseException("小红书页面未返回可解析的笔记数据") from last_error
 
     async def parse_discovery(self, url: str):
-        discovery_note = await self._get_discovery_note(url)
-        preload_data = discovery_note.get("normalNotePreloadData", {})
-        note_data = discovery_note["data"]["noteData"]
-
-        class Image(Struct):
-            url: str
-            urlSizeLarge: str | None = None
-
-        class User(Struct):
-            nickName: str
-            avatar: str
-
-        class NoteData(Struct):
-            type: str
-            title: str
-            desc: str
-            user: User
-            time: int
-            lastUpdateTime: int
-            imageList: list[Image] = []  # 有水印
-            video: Video | None = None
-
-            @property
-            def image_urls(self) -> list[str]:
-                return [item.url for item in self.imageList]
-
-            @property
-            def video_url(self) -> str | None:
-                if self.type != "video" or not self.video:
-                    return None
-                return self.video.video_url
-
-        class NormalNotePreloadData(Struct):
-            title: str
-            desc: str
-            imagesList: list[Image] = []  # 无水印, 但只有一只，用于视频封面
-
-            @property
-            def image_urls(self) -> list[str]:
-                return [item.urlSizeLarge or item.url for item in self.imagesList]
-
-        note_data = convert(note_data, type=NoteData)
+        note_data, preload = await self._get_discovery_note(url)
 
         contents = []
         if video_url := note_data.video_url:
-            if preload_data:
-                preload_data = convert(preload_data, type=NormalNotePreloadData)
-                img_urls = preload_data.image_urls
-            else:
-                img_urls = note_data.image_urls
-            contents.append(self.create_video_content(video_url, img_urls[0]))
+            img_urls = preload.image_urls if preload else note_data.image_urls
+            cover_url = img_urls[0] if img_urls else None
+            contents.append(self.create_video_content(video_url, cover_url))
         elif img_urls := note_data.image_urls:
             contents.extend(self.create_image_contents(img_urls))
 
@@ -271,3 +287,44 @@ class Video(Struct):
         elif stream.h266:
             return stream.h266[0]["masterUrl"]
         return None
+
+
+class DiscoveryImage(Struct):
+    url: str
+    urlSizeLarge: str | None = None
+
+
+class DiscoveryUser(Struct):
+    nickName: str
+    avatar: str
+
+
+class DiscoveryNote(Struct):
+    type: str
+    title: str
+    desc: str
+    user: DiscoveryUser
+    time: int
+    lastUpdateTime: int
+    imageList: list[DiscoveryImage] = field(default_factory=list)
+    video: Video | None = None
+
+    @property
+    def image_urls(self) -> list[str]:
+        return [item.url for item in self.imageList]
+
+    @property
+    def video_url(self) -> str | None:
+        if self.type != "video" or not self.video:
+            return None
+        return self.video.video_url
+
+
+class DiscoveryPreload(Struct):
+    title: str
+    desc: str
+    imagesList: list[DiscoveryImage] = field(default_factory=list)
+
+    @property
+    def image_urls(self) -> list[str]:
+        return [item.urlSizeLarge or item.url for item in self.imagesList]
