@@ -1,3 +1,4 @@
+
 import json
 import re
 from typing import Any, ClassVar
@@ -200,7 +201,7 @@ class XHSParser(BaseParser):
 
     async def _get_discovery_note(
         self, url: str
-    ) -> tuple[DiscoveryNote, DiscoveryPreload | None]:
+    ) -> "tuple[DiscoveryNote, DiscoveryPreload | None]":
         last_error = None
         for headers in (self.ios_headers, self.mobile_page_headers):
             try:
