@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiohttp import ClientConnectionError
+
 current_file = Path(__file__).resolve()
 plugin_root = current_file.parent.parent.parent
 plugins_dir = plugin_root.parent
@@ -71,7 +73,7 @@ def test_extract_initial_state_json_success(xhs_parser):
 def test_extract_initial_state_json_fail(xhs_parser):
     """测试提取失败时是否抛出异常"""
     bad_html = "<html><body><script>var a = 1;</script></body></html>"
-    with pytest.raises(ParseException, match="小红书分享链接失效或内容已删除"):
+    with pytest.raises(ParseException, match="小红书页面缺少初始数据"):
         xhs_parser._extract_initial_state_json(bad_html)
 
 def test_video_stream_priority():
@@ -155,4 +157,132 @@ async def test_parse_explore_video_success(xhs_parser):
         "http://video_h265.mp4",
         headers=xhs_parser.headers,
         proxy=None
+    )
+
+
+def discovery_page(note):
+    state = {"noteData": {"data": {"noteData": note}}}
+    return f'<script>window.__INITIAL_STATE__={json.dumps(state)}</script>'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_page", [
+    "<html><body></body></html>",
+    "<script>window.__INITIAL_STATE__={}</script>",
+    '<script>window.__INITIAL_STATE__={"noteData":}</script>',
+    discovery_page({"title": "缺少必填字段"}),
+    ClientConnectionError("read interrupted"),
+])
+async def test_discovery_retries_with_mobile_page_headers(xhs_parser, first_page):
+    url = "https://www.xiaohongshu.com/discovery/item/test"
+    note = {
+        "type": "normal",
+        "title": "测试笔记",
+        "desc": "",
+        "user": {"nickName": "测试用户", "avatar": ""},
+        "time": 0,
+        "lastUpdateTime": 0,
+    }
+    response = xhs_parser._session.get.return_value.__aenter__.return_value
+    response.status = 200
+    response.text = AsyncMock(side_effect=[first_page, discovery_page(note)])
+
+    result = await xhs_parser.parse_discovery(url)
+
+    assert result.title == note["title"]
+    requests = xhs_parser._session.get.call_args_list
+    assert [request.kwargs["headers"] for request in requests] == [
+        xhs_parser.ios_headers, xhs_parser.mobile_page_headers,
+    ]
+    assert "cookie" not in requests[1].kwargs["headers"]
+
+
+@pytest.mark.asyncio
+async def test_discovery_retries_after_request_timeout(xhs_parser):
+    url = "https://www.xiaohongshu.com/discovery/item/test"
+    context = xhs_parser._session.get.return_value
+    response = context.__aenter__.return_value
+    response.status = 200
+    response.text = AsyncMock(return_value=discovery_page({
+        "type": "normal", "title": "重试成功", "desc": "",
+        "user": {"nickName": "测试用户", "avatar": ""},
+        "time": 0, "lastUpdateTime": 0,
+    }))
+    context.__aenter__.side_effect = [TimeoutError(), response]
+
+    assert (await xhs_parser.parse_discovery(url)).title == "重试成功"
+    assert xhs_parser._session.get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_discovery_reports_missing_data_after_retry(xhs_parser):
+    url = "https://www.xiaohongshu.com/discovery/item/test"
+    response = xhs_parser._session.get.return_value.__aenter__.return_value
+    response.status = 200
+    response.text = AsyncMock(return_value="<html></html>")
+
+    with pytest.raises(ParseException, match="小红书页面未返回可解析的笔记数据"):
+        await xhs_parser.parse_discovery(url)
+
+    assert xhs_parser._session.get.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_short_link_accepts_relative_redirect_on_mobile_retry(xhs_parser):
+    xhs_parser.parse = AsyncMock()
+    context = xhs_parser._session.get.return_value
+    note_url = "https://www.xiaohongshu.com/discovery/item/test?xsec_token=test"
+    context.__aenter__.side_effect = [
+        MagicMock(status=200, headers={}),
+        MagicMock(status=302, headers={"Location": "/next"}),
+        MagicMock(status=302, headers={"Location": note_url}),
+    ]
+
+    _, match = xhs_parser.search_url("https://xhslink.com/test")
+    await xhs_parser._parse_short_link(match)
+
+    xhs_parser.parse.assert_awaited_once()
+    assert xhs_parser.parse.await_args.args[0] == "xiaohongshu.com"
+    calls = xhs_parser._session.get.call_args_list
+    assert [call.args[0] for call in calls] == [
+        "https://xhslink.com/test", "https://xhslink.com/test", "https://xhslink.com/next",
+    ]
+    assert all(call.kwargs["allow_redirects"] is False for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", [
+    "https://xhslink.com/test",
+    "https://www.xiaohongshu.com/discovery/item/test",
+])
+async def test_xhs_rejects_redirect_to_unlisted_host(xhs_parser, url):
+    response = xhs_parser._session.get.return_value.__aenter__.return_value
+    response.status = 302
+    response.headers = {"Location": "https://unlisted.example/"}
+    keyword, match = xhs_parser.search_url(f"{url}?xsec_token=test")
+
+    with pytest.raises(ParseException):
+        if keyword == "xhslink.com":
+            await xhs_parser._parse_short_link(match)
+        else:
+            await xhs_parser.parse_discovery(url)
+
+    calls = xhs_parser._session.get.call_args_list
+    assert len(calls) == 2
+    assert all(call.args[0].split("?")[0] == url for call in calls)
+    assert all(call.kwargs["allow_redirects"] is False for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_explore_rejects_redirect_to_unlisted_host(xhs_parser):
+    response = xhs_parser._session.get.return_value.__aenter__.return_value
+    response.status = 302
+    response.headers = {"Location": "https://unlisted.example/"}
+    url = "https://www.xiaohongshu.com/explore/test"
+
+    with pytest.raises(ParseException, match="跳转到不支持的地址"):
+        await xhs_parser.parse_explore(url, "test")
+
+    xhs_parser._session.get.assert_called_once_with(
+        url, headers=xhs_parser.headers, allow_redirects=False
     )
