@@ -189,6 +189,7 @@ class ExtraSectionData(SectionData):
     """额外信息部分数据"""
 
     lines: list[str]
+    bold_lines: list[str] = field(default_factory=list)
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -366,13 +367,15 @@ class Renderer:
         lines: list[str],
         font: FontInfo,
         fill: Color,
+        *,
+        stroke_width: int = 0,
     ) -> int:
         """绘制文本；emoji 获取失败时只保留排版宽度。"""
         units = [list(iter_text_units(line)) for line in lines]
         emojis = {value for line in units for value, is_emoji in line if is_emoji}
         images = await self.EMOJI_SOURCE.fetch_images(emojis, ctx.emoji_budget)
         await asyncio.to_thread(
-            self._draw_text_lines, ctx.image, xy, units, font, fill, images
+            self._draw_text_lines, ctx.image, xy, units, font, fill, images, stroke_width
         )
         return font.line_height * len(lines)
 
@@ -384,6 +387,7 @@ class Renderer:
         font: FontInfo,
         fill: Color,
         emojis: dict[str, PILImage | None],
+        stroke_width: int = 0,
     ) -> None:
         draw = ImageDraw.Draw(image)
         x, y = xy
@@ -395,7 +399,10 @@ class Renderer:
             for is_emoji, group in groupby(line, key=lambda unit: unit[1]):
                 if not is_emoji:
                     text = "".join(value for value, _ in group)
-                    draw.text((current_x, y), text, font=font.font, fill=fill)
+                    draw.text(
+                        (current_x, y), text, font=font.font, fill=fill,
+                        stroke_width=stroke_width,
+                    )
                     current_x += font.get_text_width(text)
                     continue
                 for value, _ in group:
@@ -757,14 +764,22 @@ class Renderer:
             sections.append(TextSectionData(height=text_height, lines=text_lines))
 
         # 7. 额外信息
-        if result.extra_info:
+        bold_info = result.extra.get("bold_info")
+        if result.extra_info or bold_info:
             extra_lines = self._wrap_text(
                 result.extra_info,
                 content_width,
                 self.fontset.extra_font,
             )
-            extra_height = len(extra_lines) * self.fontset.extra_font.line_height
-            sections.append(ExtraSectionData(height=extra_height, lines=extra_lines))
+            bold_lines = self._wrap_text(
+                bold_info, content_width, self.fontset.extra_font,
+            )
+            extra_height = (
+                len(extra_lines) + len(bold_lines)
+            ) * self.fontset.extra_font.line_height
+            sections.append(
+                ExtraSectionData(height=extra_height, lines=extra_lines, bold_lines=bold_lines)
+            )
 
         # 7. 转发内容
         if result.repost:
@@ -993,7 +1008,7 @@ class Renderer:
                 case GraphicsSectionData() as graphics:
                     await self._draw_graphics(ctx, graphics)
                 case ExtraSectionData() as extra:
-                    await self._draw_extra(ctx, extra.lines)
+                    await self._draw_extra(ctx, extra)
                 case RepostSectionData() as repost:
                     self._draw_repost(ctx, repost)
                 case ImageGridSectionData() as image_grid:
@@ -1203,15 +1218,25 @@ class Renderer:
 
         ctx.y_pos += self.SECTION_SPACING
 
-    async def _draw_extra(self, ctx: RenderContext, lines: list[str]) -> None:
+    async def _draw_extra(self, ctx: RenderContext, section: ExtraSectionData) -> None:
         """绘制额外信息"""
-        ctx.y_pos += await self.text(
-            ctx,
-            (self.PADDING, ctx.y_pos),
-            lines,
-            self.fontset.extra_font,
-            fill=self.EXTRA_COLOR,
-        )
+        if section.lines:
+            ctx.y_pos += await self.text(
+                ctx,
+                (self.PADDING, ctx.y_pos),
+                section.lines,
+                self.fontset.extra_font,
+                fill=self.EXTRA_COLOR,
+            )
+        if section.bold_lines:
+            ctx.y_pos += await self.text(
+                ctx,
+                (self.PADDING, ctx.y_pos),
+                section.bold_lines,
+                self.fontset.extra_font,
+                fill=self.TEXT_COLOR,
+                stroke_width=1,
+            )
 
     def _draw_repost(self, ctx: RenderContext, section: RepostSectionData) -> None:
         """绘制转发内容"""
