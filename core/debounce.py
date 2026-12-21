@@ -28,7 +28,7 @@ class Debouncer:
         # 1. 清理过期
         expire = now - self.interval
         for k, ts in list(bucket.items()):
-            if ts < expire:
+            if ts <= expire:
                 bucket.pop(k, None)
 
         # 2. 命中判断
@@ -46,3 +46,11 @@ class Debouncer:
     def hit_resource(self, session: str, resource_id: str) -> bool:
         """基于资源 ID 的防抖"""
         return self._hit(session, f"res:{resource_id}")
+
+    def retry_at(self, session: str, link: str, resource_id: str | None = None) -> float:
+        """命中防抖后，返回该链接与已知资源的最晚防抖到期时间"""
+        bucket = self._cache[session]
+        recorded_at = bucket.get(f"link:{link}", 0)
+        if resource_id is not None:
+            recorded_at = max(recorded_at, bucket[f"res:{resource_id}"])
+        return recorded_at + self.interval
