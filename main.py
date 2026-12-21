@@ -3,6 +3,7 @@
 import asyncio
 import re
 from datetime import datetime
+from math import ceil
 from typing import Any
 
 from astrbot.api import logger
@@ -18,6 +19,7 @@ from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
 from .core.arbiter import ArbiterContext, EmojiLikeArbiter
 from .core.clean import CacheCleaner
 from .core.config import PluginConfig
+from .core.data import ParseResult, Platform
 from .core.debounce import Debouncer
 from .core.download import Downloader
 from .core.parsers import BaseParser, BilibiliParser, PixivParser
@@ -30,6 +32,8 @@ class ParserPlugin(Star):
     _RESOLVING_EMOJI_ID = 424
     _DONE_EMOJI_ID = 144
     _STATUS_EMOJI_TYPE = "1"
+    _DEBOUNCE_EMOJI_ID = 10060
+    _DEBOUNCE_EMOJI_TYPE = "2"
 
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -124,18 +128,49 @@ class ParserPlugin(Star):
         event: AiocqhttpMessageEvent,
         message_id: int,
         emoji_id: int,
+        emoji_type: str = _STATUS_EMOJI_TYPE,
     ):
         """给 QQ 群原消息添加解析状态表情"""
         try:
             await event.bot.set_msg_emoji_like(
                 message_id=message_id,
                 emoji_id=emoji_id,
-                emoji_type=self._STATUS_EMOJI_TYPE,
+                emoji_type=emoji_type,
                 set=True,
             )
         except Exception as e:
             logger.warning(
                 f"[状态表情] 添加表情失败 (Message ID: {message_id}, Emoji ID: {emoji_id}): {e}"
+            )
+
+    async def _send_debounce_notice(
+        self,
+        event: AstrMessageEvent,
+        platform: Platform,
+        message: str,
+        retry_at: float,
+        qq_group_message_id: int | None = None,
+    ) -> None:
+        retry_time = datetime.fromtimestamp(ceil(retry_at), self.cfg.timezone).strftime(
+            "%H点%M分%S秒"
+        )
+        retry_info = f"可在 {retry_time} 后重新发送尝试"
+        notice = ParseResult(
+            platform=platform,
+            text=message,
+            extra={"warning": "防抖提示", "bold_info": retry_info},
+        )
+        if image_path := await self.renderer.render_card(notice):
+            await event.send(event.chain_result([Image.fromFileSystem(str(image_path))]))
+        else:
+            await event.send(event.plain_result(f"防抖提示\n{message}\n{retry_info}"))
+
+        if qq_group_message_id is not None and isinstance(event, AiocqhttpMessageEvent):
+            await self._set_status_emoji(
+                event,
+                qq_group_message_id,
+                self._DEBOUNCE_EMOJI_ID,
+                emoji_type=self._DEBOUNCE_EMOJI_TYPE,
             )
 
     @filter.event_message_type(filter.EventMessageType.ALL)
@@ -219,8 +254,16 @@ class ParserPlugin(Star):
 
         # 基于link防抖
         link = searched.group(0)
+        parser = self.parser_map[keyword]
         if self.debouncer.hit_link(umo, link):
             logger.warning(f"[链接防抖] 链接 {link} 在防抖时间内，跳过解析")
+            await self._send_debounce_notice(
+                event,
+                parser.platform,
+                "该链接仍在防抖时间内，已跳过重复解析。",
+                self.debouncer.retry_at(umo, link),
+                qq_group_message_id=qq_group_message_id,
+            )
             return
 
         if qq_group_message_id is not None:
@@ -231,12 +274,19 @@ class ParserPlugin(Star):
             )
 
         # 解析
-        parse_res = await self.parser_map[keyword].parse(keyword, searched)
+        parse_res = await parser.parse(keyword, searched)
 
         # 基于资源ID防抖
         resource_id = parse_res.get_resource_id()
         if self.debouncer.hit_resource(umo, resource_id):
             logger.warning(f"[资源防抖] 资源 {resource_id} 在防抖时间内，跳过发送")
+            await self._send_debounce_notice(
+                event,
+                parse_res.platform,
+                "该内容仍在防抖时间内，已跳过重复发送。",
+                self.debouncer.retry_at(umo, link, resource_id),
+                qq_group_message_id=qq_group_message_id,
+            )
             return
 
         # 发送
