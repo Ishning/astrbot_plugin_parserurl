@@ -1,147 +1,279 @@
 {
+    "parse_settings": {
+        "description": "解析控制配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "whitelist": {
+                "description": "解析白名单",
+                "hint": "请填写会话ID (可用命令sid查看), 一旦添加了白名单，则只有白名单会话发的链接会触发解析，优先级比黑名单高。留空表示不限制",
+                "type": "list",
+                "default": []
+            },
+            "blacklist": {
+                "description": "解析黑名单",
+                "hint": "请填写会话ID (可用命令sid查看), 黑名单会话发的链接不会触发解析。可在会话中使用命令 “开启解析” 和 “关闭解析” 来快捷设置",
+                "type": "list",
+                "default": []
+            },
+            "arbiter": {
+                "description": "仲裁机制",
+                "hint": "仲裁机制：一个确保群内只有一个 Bot 对链接进行解析的机制，利用 QQ 贴表情来实现。注意：此开关无效，所有插件使用者强制启用仲裁机制，以确保所有 Bot 遵循本插件的仲裁协议",
+                "type": "bool",
+                "default": true
+            },
+            "debounce_interval": {
+                "description": "防抖秒数",
+                "hint": "防抖机制：同一个会话下，防抖时间内不解析那些已经解析过的链接。设为 0 表示不启用防抖机制",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 600,
+                    "step": 10
+                },
+                "default": 300
+            }
+        }
+    },
+    "download_settings": {
+        "description": "资源下载配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "source_max_size": {
+                "description": "资源最大大小",
+                "hint": "允许下载的音视频最大体积，单位 MB",
+                "type": "int",
+                "slider": {
+                    "min": 10,
+                    "max": 500,
+                    "step": 10
+                },
+                "default": 90
+            },
+            "source_max_minute": {
+                "description": "资源最大时长（分钟）",
+                "hint": "允许下载的音视频最大时长，超过则不解析",
+                "type": "int",
+                "slider": {
+                    "min": 1,
+                    "max": 60,
+                    "step": 1
+                },
+                "default": 15
+            },
+            "download_timeout": {
+                "description": "下载请求超时秒数",
+                "hint": "下载视频、音频等较大文件时的请求超时时间，单位秒。 建议设置大一点，视频、音频较大时下载耗时较长",
+                "type": "int",
+                "slider": {
+                    "min": 10,
+                    "max": 600,
+                    "step": 10
+                },
+                "default": 280
+            },
+            "download_retry_times": {
+                "description": "下载失败重试次数",
+                "hint": "下载失败时，最多重试的次数",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 5,
+                    "step": 1
+                },
+                "default": 2
+            }
+        }
+    },
+    "send_settings": {
+        "description": "消息发送配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "audio_to_file": {
+                "description": "音频以文件形式上传",
+                "hint": "是否将解析到的音频文件用文件形式上传，而不是语音形式",
+                "type": "bool",
+                "default": true
+            },
+            "forward_threshold": {
+                "description": "转发阈值",
+                "hint": "硬性要求：解析生成的内容数量达到此阈值时，将消息合并转发（预览卡片不计入）",
+                "type": "int",
+                "slider": {
+                    "min": 0,
+                    "max": 10,
+                    "step": 1
+                },
+                "default": 2
+            },
+            "show_download_fail_tip": {
+                "description": "提示下载失败项",
+                "hint": "关闭后将不再发送与下载失败相关的提示（如“此项媒体下载失败”、“超过文件大小限制”等）",
+                "type": "bool",
+                "default": true
+            }
+        }
+    },
+    "network_settings": {
+        "description": "网络相关设置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "common_timeout": {
+                "description": "普通请求超时时间",
+                "hint": "普通请求超时时间，单位秒。用于一些普通的请求 ",
+                "type": "int",
+                "slider": {
+                    "min": 5,
+                    "max": 60,
+                    "step": 1
+                },
+                "default": 15
+            },
+            "proxy": {
+                "description": "代理地址",
+                "hint": "如 http://127.0.0.1:7890, 留空则直连。配置代理地址后, 请在各个解析器中再配置是否使用代理",
+                "type": "string",
+                "default": ""
+            }
+        }
+    },
+    "emoji_settings": {
+        "description": "Emoji渲染配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "parser_emoji_cdn": {
+                "description": "Emoji 图片服务地址",
+                "hint": "按列表顺序尝试，不可用时切换下一项。仅支持兼容 EmojiCDNSource 的字符接口，不支持静态图片目录。空列表仅使用缓存，未命中时 emoji 则会留空",
+                "type": "list",
+                "default": [
+                    "https://emojicdn.elk.sh",
+                    "https://emoji-cdn.mqrio.dev"
+                ]
+            },
+            "parser_emoji_style": {
+                "description": "Emoji 渲染样式",
+                "hint": "优先使用所选样式",
+                "type": "string",
+                "options": [
+                    "facebook",
+                    "apple",
+                    "google",
+                    "twitter"
+                ],
+                "default": "facebook"
+            },
+            "parser_emoji_use_proxy": {
+                "description": "Emoji 图片下载使用代理",
+                "hint": "开启后使用全局 proxy 地址；关闭时直连，与各解析器代理开关独立",
+                "type": "bool",
+                "default": false
+            }
+        }
+    },
+    "cache_settings": {
+        "description": "缓存清理配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "clean_cron": {
+                "description": "自动清理缓存的触发周期",
+                "hint": "使用 Cron 表达式（分 时 日 月 周）定义。例如：“30 2 * * *” 表示每天 2:30 。留空表示禁用自动清理",
+                "type": "string",
+                "default": "30 2 * * *"
+            }
+        }
+    },
     "whitelist": {
-        "description": "解析白名单",
-        "hint": "请填写会话ID (可用命令sid查看), 一旦添加了白名单，则只有白名单会话发的链接会触发解析，优先级比黑名单高。留空表示不限制",
         "type": "list",
-        "default": []
+        "default": [],
+        "invisible": true
     },
     "blacklist": {
-        "description": "解析黑名单",
-        "hint": "请填写会话ID (可用命令sid查看), 黑名单会话发的链接不会触发解析。可在会话中使用命令 “开启解析” 和 “关闭解析” 来快捷设置",
         "type": "list",
-        "default": []
+        "default": [],
+        "invisible": true
     },
     "arbiter": {
-        "description": "仲裁机制",
-        "hint": "仲裁机制：一个确保群内只有一个 Bot 对链接进行解析的机制，利用 QQ 贴表情来实现。注意：此开关无效，所有插件使用者强制启用仲裁机制，以确保所有 Bot 遵循本插件的仲裁协议",
         "type": "bool",
-        "default": true
+        "default": true,
+        "invisible": true
     },
     "debounce_interval": {
-        "description": "防抖秒数",
-        "hint": "防抖机制：同一个会话下，防抖时间内不解析那些已经解析过的链接。设为 0 表示不启用防抖机制",
         "type": "int",
-        "slider": {
-            "min": 0,
-            "max": 600,
-            "step": 10
-        },
-        "default": 300
+        "default": 300,
+        "invisible": true
     },
     "source_max_size": {
-        "description": "资源最大大小",
-        "hint": "允许下载的音视频最大体积，单位 MB",
         "type": "int",
-        "slider": {
-            "min": 10,
-            "max": 500,
-            "step": 10
-        },
-        "default": 90
+        "default": 90,
+        "invisible": true
     },
     "source_max_minute": {
-        "description": "资源最大时长（分钟）",
-        "hint": "允许下载的音视频最大时长，超过则不解析",
         "type": "int",
-        "slider": {
-            "min": 1,
-            "max": 60,
-            "step": 1
-        },
-        "default": 15
-    },
-    "audio_to_file": {
-        "description": "音频以文件形式上传",
-        "hint": "是否将解析到的音频文件用文件形式上传，而不是语音形式",
-        "type": "bool",
-        "default": true
-    },
-    "single_heavy_render_card": {
-        "description": "单条重媒体仍渲染卡片",
-        "hint": "重媒体是指：视频、音频、文件。重媒体下载和发送较为耗时，有需者可以打开此开关让插件先渲染一个信息卡片发出来，追求简洁者请不要开启",
-        "type": "bool",
-        "default": false
-    },
-    "forward_threshold": {
-        "description": "转发阈值",
-        "hint": "硬性要求：解析生成的内容数量达到此阈值时，将消息合并转发（预览卡片不计入）",
-        "type": "int",
-        "slider": {
-            "min": 0,
-            "max": 10,
-            "step": 1
-        },
-        "default": 2
-    },
-    "show_download_fail_tip": {
-        "description": "提示下载失败项",
-        "hint": "关闭后将不再发送与下载失败相关的提示（如“此项媒体下载失败”、“超过文件大小限制”等）",
-        "type": "bool",
-        "default": true
+        "default": 15,
+        "invisible": true
     },
     "download_timeout": {
-        "description": "下载请求超时秒数",
-        "hint": "下载视频、音频等较大文件时的请求超时时间，单位秒。 建议设置大一点，视频、音频较大时下载耗时较长",
         "type": "int",
-        "slider": {
-            "min": 10,
-            "max": 600,
-            "step": 10
-        },
-        "default": 280
+        "default": 280,
+        "invisible": true
     },
     "download_retry_times": {
-        "description": "下载失败重试次数",
-        "hint": "下载失败时，最多重试的次数",
         "type": "int",
-        "slider": {
-            "min": 0,
-            "max": 5,
-            "step": 1
-        },
-        "default": 2
+        "default": 2,
+        "invisible": true
+    },
+    "audio_to_file": {
+        "type": "bool",
+        "default": true,
+        "invisible": true
+    },
+    "forward_threshold": {
+        "type": "int",
+        "default": 2,
+        "invisible": true
+    },
+    "show_download_fail_tip": {
+        "type": "bool",
+        "default": true,
+        "invisible": true
     },
     "common_timeout": {
-        "description": "普通请求超时时间",
-        "hint": "普通请求超时时间，单位秒。用于一些普通的请求 ",
         "type": "int",
-        "slider": {
-            "min": 5,
-            "max": 60,
-            "step": 1
-        },
-        "default": 15
+        "default": 15,
+        "invisible": true
     },
     "proxy": {
-        "description": "代理地址",
-        "hint": "如 http://127.0.0.1:7890, 留空则直连。配置代理地址后, 请在各个解析器中再配置是否使用代理",
         "type": "string",
-        "default": ""
+        "default": "",
+        "invisible": true
     },
     "parser_emoji_cdn": {
-        "description": "Emoji 图片服务地址",
-        "hint": "按列表顺序尝试，不可用时切换下一项。仅支持兼容 EmojiCDNSource 的字符接口，不支持静态图片目录。空列表仅使用缓存，未命中时 emoji 则会留空",
         "type": "list",
-        "default": ["https://emojicdn.elk.sh", "https://emoji-cdn.mqrio.dev"]
+        "default": [
+            "https://emojicdn.elk.sh",
+            "https://emoji-cdn.mqrio.dev"
+        ],
+        "invisible": true
     },
     "parser_emoji_style": {
-        "description": "Emoji 渲染样式",
-        "hint": "优先使用所选样式",
         "type": "string",
-        "options": ["facebook", "apple", "google", "twitter"],
-        "default": "facebook"
+        "default": "facebook",
+        "invisible": true
     },
     "parser_emoji_use_proxy": {
-        "description": "Emoji 图片下载使用代理",
-        "hint": "开启后使用全局 proxy 地址；关闭时直连，与各解析器代理开关独立",
         "type": "bool",
-        "default": false
+        "default": false,
+        "invisible": true
     },
     "clean_cron": {
-        "description": "自动清理缓存的触发周期",
-        "hint": "使用 Cron 表达式（分 时 日 月 周）定义。例如：“30 2 * * *” 表示每天 2:30 。留空表示禁用自动清理",
         "type": "string",
-        "default": "30 2 * * *"
+        "default": "30 2 * * *",
+        "invisible": true
     },
     "parsers_template": {
         "description": "解析器",
