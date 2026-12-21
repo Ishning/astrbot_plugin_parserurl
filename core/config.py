@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import zoneinfo
 from collections.abc import Mapping, MutableMapping
+from copy import deepcopy
 from types import MappingProxyType, UnionType
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
@@ -51,7 +52,7 @@ class ConfigNode:
         for key, tp in self._schema().items():
             if key.startswith("_"):
                 continue
-            if key in data:
+            if key in self._field_data(key):
                 continue
             if hasattr(self.__class__, key):
                 continue
@@ -59,9 +60,12 @@ class ConfigNode:
                 continue
             logger.warning(f"[config:{self.__class__.__name__}] 缺少字段: {key}")
 
+    def _field_data(self, key: str) -> MutableMapping[str, Any]:
+        return self._data
+
     def __getattr__(self, key: str) -> Any:
         if key in self._fields():
-            value = self._data.get(key)
+            value = self._field_data(key).get(key)
             tp = self._schema().get(key)
 
             if isinstance(tp, type) and issubclass(tp, ConfigNode):
@@ -84,7 +88,7 @@ class ConfigNode:
 
     def __setattr__(self, key: str, value: Any) -> None:
         if key in self._fields():
-            self._data[key] = value
+            self._field_data(key)[key] = value
             return
         object.__setattr__(self, key, value)
 
@@ -226,7 +230,6 @@ class PluginConfig(ConfigNode):
     source_max_minute: int
 
     audio_to_file: bool
-    single_heavy_render_card: bool
     forward_threshold: int
 
     show_download_fail_tip: bool
@@ -246,11 +249,13 @@ class PluginConfig(ConfigNode):
     _plugin_name = "astrbot_plugin_parserurl"
 
     def __init__(self, config: AstrBotConfig, context: Context):
-        config.setdefault("parser_emoji_cdn", [
-            "https://emojicdn.elk.sh", "https://emoji-cdn.mqrio.dev"
-        ])
-        config.setdefault("parser_emoji_style", "facebook")
-        config.setdefault("parser_emoji_use_proxy", False)
+        self._field_groups = {
+            field: group
+            for group, item in config.schema.items()
+            if item["type"] == "object"
+            for field in item["items"]
+        }
+        self._migrate_grouped_config(config)
         super().__init__(config)
         self.context = context
         self.admins_id = self.context.get_config().get("admins_id", [])
@@ -283,6 +288,24 @@ class PluginConfig(ConfigNode):
 
         self.parser = ParserConfig(self.parsers_template)
         self._warn_empty_proxy()
+
+    def _field_data(self, key: str) -> MutableMapping[str, Any]:
+        group = self._field_groups.get(key)
+        return self._data[group] if group else super()._field_data(key)
+
+    def _migrate_grouped_config(self, config: AstrBotConfig) -> None:
+        """迁移 AstrBot 保留的旧顶层字段，避免重载时覆盖新配置。"""
+        changed = False
+        for key, group in self._field_groups.items():
+            default = config.schema[group]["items"][key]["default"]
+            if key not in config or config[key] == default:
+                continue
+            if config[group][key] == default:
+                config[group][key] = config[key]
+            config[key] = deepcopy(default)
+            changed = True
+        if changed:
+            config.save_config()
 
     def _warn_empty_proxy(self) -> None:
         """配置加载时统一提示，避免各解析请求重复告警"""
