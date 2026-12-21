@@ -1,4 +1,9 @@
 # 更新日志
+## v2.8.3
+### 更新与修复
+#### 小红书
+- 小红书无笔记数据时误报链接失效的错误([#68](https://github.com/Ishning/astrbot_plugin_parserurl/pull/68))，感谢 [@KKKKeybird](https://github.com/KKKKeybird)
+
 ## v2.8.2
 ### 更新与修复
 #### 其它
