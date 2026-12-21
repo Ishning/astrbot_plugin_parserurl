@@ -4,8 +4,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from astrbot.core.config.astrbot_config import AstrBotConfig
 from core import config as config_module
 from core.config import PluginConfig
+
+
+def make_config(tmp_path, schema, parser):
+    raw = AstrBotConfig(
+        config_path=str(tmp_path / "config.json"),
+        schema=schema,
+    )
+    raw["parsers_template"] = [parser]
+    return raw
 
 
 @pytest.mark.parametrize(
@@ -22,17 +32,15 @@ def test_proxy_warning_on_config_load_only(
     monkeypatch, tmp_path, proxy, emoji_proxy, parser_proxy, enabled, affected
 ):
     schema = json.loads((Path(__file__).parents[1] / "_conf_schema.json").read_text())
-    raw = {key: value["default"] for key, value in schema.items() if "default" in value}
     parser = {
         key: value["default"]
         for key, value in schema["parsers_template"]["templates"]["bilibili"]["items"].items()
         if "default" in value
     }
     parser.update(__template_key="bilibili", enable=enabled, use_proxy=parser_proxy)
-    raw.update(
-        proxy=proxy, parser_emoji_use_proxy=emoji_proxy,
-        parsers_template=[parser],
-    )
+    raw = make_config(tmp_path, schema, parser)
+    raw["network_settings"]["proxy"] = proxy
+    raw["emoji_settings"]["parser_emoji_use_proxy"] = emoji_proxy
     warning = MagicMock()
     monkeypatch.setattr(config_module.logger, "warning", warning)
     monkeypatch.setattr(config_module.StarTools, "get_data_dir", lambda _: tmp_path)
@@ -54,21 +62,80 @@ def test_proxy_warning_on_config_load_only(
 
 def test_emoji_defaults_match_schema_for_existing_config(monkeypatch, tmp_path):
     schema = json.loads((Path(__file__).parents[1] / "_conf_schema.json").read_text())
-    raw = {key: value["default"] for key, value in schema.items() if "default" in value}
-    for key in ("parser_emoji_cdn", "parser_emoji_style", "parser_emoji_use_proxy"):
-        raw.pop(key)
-    raw["parsers_template"] = [{
+    parser = {
         "__template_key": "bilibili",
         **{
             key: value["default"]
             for key, value in schema["parsers_template"]["templates"]["bilibili"]["items"].items()
             if "default" in value
         },
-    }]
+    }
+    raw = make_config(tmp_path, schema, parser)
+    raw.pop("emoji_settings")
+    raw.save_config()
+    raw = AstrBotConfig(config_path=raw.config_path, schema=schema)
     monkeypatch.setattr(config_module.StarTools, "get_data_dir", lambda _: tmp_path)
     monkeypatch.setattr(config_module, "get_astrbot_plugin_path", lambda: str(tmp_path))
     context = MagicMock()
     context.get_config.return_value = {}
     config = PluginConfig(raw, context)
     for key in ("parser_emoji_cdn", "parser_emoji_style", "parser_emoji_use_proxy"):
-        assert getattr(config, key) == schema[key]["default"]
+        assert getattr(config, key) == schema["emoji_settings"]["items"][key]["default"]
+
+
+def test_grouped_config_migrates_and_persists(monkeypatch, tmp_path):
+    schema = json.loads((Path(__file__).parents[1] / "_conf_schema.json").read_text())
+    legacy_values = {
+        "whitelist": ["test-session"],
+        "blacklist": ["blocked-session"],
+        "arbiter": False,
+        "debounce_interval": 0,
+        "source_max_size": 120,
+        "source_max_minute": 20,
+        "download_timeout": 400,
+        "download_retry_times": 0,
+        "audio_to_file": False,
+        "forward_threshold": 5,
+        "show_download_fail_tip": False,
+        "common_timeout": 30,
+        "proxy": "http://proxy.example:8080",
+        "parser_emoji_cdn": [],
+        "parser_emoji_style": "apple",
+        "parser_emoji_use_proxy": True,
+        "clean_cron": "",
+    }
+    parser = {
+        "__template_key": "bilibili", "enable": True,
+        "use_proxy": False, "cookies": "",
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({**legacy_values, "parsers_template": [parser]}))
+    raw = AstrBotConfig(config_path=str(path), schema=schema)
+    monkeypatch.setattr(config_module.StarTools, "get_data_dir", lambda _: tmp_path)
+    monkeypatch.setattr(config_module, "get_astrbot_plugin_path", lambda: str(tmp_path))
+    context = MagicMock()
+    context.get_config.return_value = {}
+    config = PluginConfig(raw, context)
+
+    grouped_fields = {
+        key: group
+        for group, item in schema.items()
+        if item["type"] == "object"
+        for key in item["items"]
+    }
+    assert set(grouped_fields) == set(legacy_values)
+    for key, group in grouped_fields.items():
+        assert getattr(config, key) == legacy_values[key]
+        assert raw[group][key] == legacy_values[key]
+        assert raw[key] == schema[group]["items"][key]["default"]
+    assert config.max_size == 120 * 1024 * 1024
+    assert config.max_duration == 20 * 60
+
+    config.add_blacklist("new-session")
+    config.forward_threshold = 2
+    config.save_config()
+    reloaded = AstrBotConfig(config_path=str(path), schema=schema)
+    config = PluginConfig(reloaded, context)
+    assert config.blacklist == ["blocked-session", "new-session"]
+    assert config.forward_threshold == 2
+    assert reloaded["parsers_template"] == [parser]
