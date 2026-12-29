@@ -35,6 +35,62 @@
             }
         }
     },
+    "stats_settings": {
+        "description": "解析统计",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "stats_enabled": {
+                "description": "启用解析统计",
+                "type": "bool",
+                "default": true
+            },
+            "stats_schedule_enabled": {
+                "description": "开启定时发送解析统计",
+                "hint": "每天向指定会话发送近 7 天的本会话统计",
+                "type": "bool",
+                "default": true
+            },
+            "stats_schedule_targets": {
+                "description": "定时发送目标",
+                "hint": "简写 g123456@19（群聊）、u1234567@24（私聊）使用 default 或唯一机器人。指定 bot1 时填完整格式 bot1:GroupMessage:123456@12（群聊）或 bot1:FriendMessage:1234567@12（私聊）。省略 @小时则使用默认发送小时",
+                "type": "list",
+                "default": []
+            },
+            "stats_schedule_hour": {
+                "description": "默认发送小时",
+                "hint": "24 小时制整点，0 或 24 表示午夜",
+                "type": "int",
+                "slider": {"min": 0, "max": 24, "step": 1},
+                "default": 21
+            },
+            "stats_retention_days": {
+                "description": "统计保留天数",
+                "hint": "0 表示无限期保留",
+                "type": "int",
+                "slider": {"min": 0, "max": 365, "step": 1},
+                "default": 0
+            },
+            "stats_max_days": {
+                "description": "最大查询天数",
+                "type": "int",
+                "slider": {"min": 1, "max": 365, "step": 1},
+                "default": 365
+            },
+            "stats_top_targets": {
+                "description": "会话排行条数",
+                "type": "int",
+                "slider": {"min": 1, "max": 20, "step": 1},
+                "default": 10
+            },
+            "stats_mask_targets": {
+                "description": "隐藏排行中的会话标识",
+                "hint": "开启后，全局统计的会话排行用脱敏标签替代私聊用户 ID 和群聊 ID。关闭后显示原始会话标识，查询全局统计时会附上号码安全提示",
+                "type": "bool",
+                "default": true
+            }
+        }
+    },
     "download_settings": {
         "description": "资源下载配置",
         "type": "object",
