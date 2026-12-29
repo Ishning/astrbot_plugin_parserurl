@@ -14,6 +14,7 @@ from astrbot.api import logger
 from ...config import PluginConfig
 from ...data import ImageContent, MediaContent, Platform
 from ...exception import DownloadException, DurationLimitException
+from ...stats import subscription_sessions, track_outcome
 from ..base import (
     BaseParser,
     Downloader,
@@ -1170,7 +1171,26 @@ class BilibiliParser(BaseParser):
                     live_params = {"uids[]": batch_uids}
 
                     try:
-                        resp = await Api(**LIVE_API_CONFIG, no_csrf=True).update_params(**live_params).result
+                        batch_targets = [
+                            self.sub_map.get(uid) or self.sub_map.get(str(uid)) or {}
+                            for uid in batch_uids
+                        ]
+                        sessions = subscription_sessions(
+                            self.platforms,
+                            (group for targets in batch_targets for group in targets.get("groups", [])),
+                            (user for targets in batch_targets for user in targets.get("users", [])),
+                        )
+                        async with track_outcome(
+                            getattr(self.cfg, "stats", None), "subscription", self.platform.name,
+                            subscription_targets=sessions,
+                        ) as outcome:
+                            resp = await Api(**LIVE_API_CONFIG, no_csrf=True).update_params(**live_params).result
+                            if not isinstance(resp, dict) or any(
+                                not str(uid).isdigit() or not isinstance(room, dict)
+                                or "live_status" not in room
+                                for uid, room in resp.items()
+                            ):
+                                outcome("failure")
 
                         if isinstance(resp, dict):
                             for uid_str, room_info in resp.items():
@@ -1286,7 +1306,15 @@ class BilibiliParser(BaseParser):
 
                     u = user.User(uid=uid, credential=await self.login.credential)
                     try:
-                        resp = await u.get_dynamics_new()
+                        async with track_outcome(
+                            getattr(self.cfg, "stats", None), "subscription", self.platform.name,
+                            subscription_targets=subscription_sessions(
+                                self.platforms, target_groups, target_users
+                            ),
+                        ) as outcome:
+                            resp = await u.get_dynamics_new()
+                            if not isinstance(resp, dict) or not isinstance(resp.get("items"), list):
+                                outcome("failure")
                     except Exception as e:
                         logger.warning(f"[bili_订阅] 获取 UP主 {uid}, 动态失败: {e}")
                         await asyncio.sleep(float(self.sub_delay))
