@@ -123,8 +123,12 @@ def test_grouped_config_migrates_and_persists(monkeypatch, tmp_path):
         if item["type"] == "object"
         for key in item["items"]
     }
-    assert set(grouped_fields) == set(legacy_values)
-    for key, group in grouped_fields.items():
+    stats_fields = schema["stats_settings"]["items"]
+    assert set(grouped_fields) == set(legacy_values) | set(stats_fields)
+    for key, item in stats_fields.items():
+        assert getattr(config, key) == raw["stats_settings"][key] == item["default"]
+    for key in legacy_values:
+        group = grouped_fields[key]
         assert getattr(config, key) == legacy_values[key]
         assert raw[group][key] == legacy_values[key]
         assert raw[key] == schema[group]["items"][key]["default"]

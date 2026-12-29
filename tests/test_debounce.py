@@ -27,6 +27,7 @@ async def test_debounce_notice_on_duplicate_link_and_resource(tmp_path, monkeypa
     plugin = object.__new__(ParserPlugin)
     plugin.cfg = SimpleNamespace(
         whitelist=[], blacklist=[], debounce_interval=300, timezone=timezone.utc,
+        stats=SimpleNamespace(record=AsyncMock()),
     )
     plugin.debouncer = Debouncer(plugin.cfg)
     platform = Platform("bilibili", "B站")
@@ -113,6 +114,9 @@ async def test_debounce_notice_on_duplicate_link_and_resource(tmp_path, monkeypa
     assert parser.parse.await_count == 3
     assert plugin.sender.send_parse_result.await_count == 2
     assert event.send.await_count == 3
+    assert plugin.cfg.stats.record.await_args_list == [
+        call("parse", "success", "bilibili", "test-session"),
+    ] * 3
 
 
 def test_debounce_expires_at_original_time(monkeypatch):

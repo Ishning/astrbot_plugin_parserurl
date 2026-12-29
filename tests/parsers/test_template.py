@@ -26,7 +26,12 @@ try:
     from astrbot_plugin_parserurl.core.parsers.YOUR_PLATFORM import YourPlatformParser # type: ignore
     from astrbot_plugin_parserurl.core.parsers.base import ParseException # type: ignore
 except ModuleNotFoundError:
-    from core.parsers.YOUR_PLATFORM import YourPlatformParser # type: ignore
+    try:
+        from core.parsers.YOUR_PLATFORM import YourPlatformParser # type: ignore
+    except ModuleNotFoundError as exc:
+        if exc.name != "core.parsers.YOUR_PLATFORM":
+            raise
+        pytest.skip("解析器测试模板，需替换 YOUR_PLATFORM 后运行", allow_module_level=True)
     from core.parsers.base import ParseException # type: ignore
 
 # ==========================================

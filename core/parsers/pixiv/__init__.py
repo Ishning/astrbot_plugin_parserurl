@@ -4,6 +4,7 @@ import html
 import json
 import re
 import asyncio
+from collections.abc import Awaitable
 from asyncio import TimeoutError, create_task, gather
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from astrbot.api import logger
 from ..base import BaseParser, handle
 from ...data import Author, FileContent, ImageContent, MediaContent, Platform
 from ...exception import ParseException, SizeLimitException
+from ...stats import subscription_sessions, track_outcome
 from .nsfw import create_blurred_cover, create_body_pdf, create_ugoira_gif
 from .app_client import PixivAppClient
 
@@ -433,13 +435,22 @@ class PixivParser(BaseParser):
                         if not parts or not parts[0].isdigit():
                             continue
                         uid = int(parts[0]); groups, users = self._targets(str(entry)); items = []
+                        sessions = subscription_sessions(
+                            getattr(self.mycfg, "platform_name", None), groups, users
+                        )
                         for kind in ("illust", "manga"):
                             try:
-                                items.extend(self._app_items(await self.app_client.user_illusts(uid, kind)))
+                                works, _ = await self._fetch_subscription_page(
+                                    self.app_client.user_illusts(uid, kind), "illusts", sessions
+                                )
+                                items.extend(works)
                             except Exception as exc:
                                 logger.warning("[pixiv] UID %s %s 列表请求失败: %s", uid, kind, exc)
                         try:
-                            items.extend(self._app_items(await self.app_client.user_novels(uid)))
+                            works, _ = await self._fetch_subscription_page(
+                                self.app_client.user_novels(uid), "novels", sessions
+                            )
+                            items.extend(works)
                         except Exception as exc:
                             logger.warning("[pixiv] UID %s 小说列表请求失败: %s", uid, exc)
                         items.sort(key=lambda x: str(x.get("create_date") or ""))
@@ -482,6 +493,21 @@ class PixivParser(BaseParser):
                 logger.warning("[pixiv] 作者订阅轮询失败: %s", exc)
             await asyncio.sleep(max(120, int(getattr(self.mycfg, "sub_interval", 10) or 10) * 60))
 
+    async def _fetch_subscription_page(
+        self, request: Awaitable[dict[str, Any]], field: str,
+        sessions: set[str] | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        async with track_outcome(
+            getattr(self.cfg, "stats", None), "subscription", self.platform.name,
+            subscription_targets=sessions or (),
+        ) as outcome:
+            payload = await request
+            if not isinstance(payload, dict) or payload.get("error") or not isinstance(
+                payload.get(field), list
+            ):
+                outcome("failure")
+            return self._app_items(payload), payload
+
     async def _ranking_loop(self) -> None:
         """按默认或订阅者指定时间发送每日榜单"""
         await self._app_ready.wait()
@@ -511,9 +537,16 @@ class PixivParser(BaseParser):
                                 pending_targets.append((target, parts, key))
                         if not pending_targets:
                             continue
+                        sessions = subscription_sessions(
+                            getattr(self.mycfg, "platform_name", None),
+                            (parts[1] for _, parts, _ in pending_targets if parts[0] == "group"),
+                            (parts[1] for _, parts, _ in pending_targets if parts[0] == "user"),
+                        )
                         try:
-                            ranking_payload = await self.app_client.illust_ranking(mode)
-                            items = self._app_items(ranking_payload)[:max(1, min(20, int(getattr(self.mycfg, "ranking_top_n", 5) or 5)))]
+                            items, ranking_payload = await self._fetch_subscription_page(
+                                self.app_client.illust_ranking(mode), "illusts", sessions
+                            )
+                            items = items[:max(1, min(20, int(getattr(self.mycfg, "ranking_top_n", 5) or 5)))]
                             ranking_date = ranking_payload.get("date") if isinstance(ranking_payload, dict) else None
                             result = await self._build_ranking_result(items, mode, ranking_date, now)
                         except asyncio.CancelledError:

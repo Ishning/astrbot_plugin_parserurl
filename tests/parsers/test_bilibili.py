@@ -33,6 +33,7 @@ except ModuleNotFoundError:
 def mock_config(tmp_path):
     """fake配置，config.py"""
     config = MagicMock()
+    config.stats = None
 
     # 使用 pytest 的 tmp_path 临时目录替代 MagicMock
     # 此时 __init__ 中的 mkdir, exists, open 全是安全的文件操作
@@ -691,6 +692,7 @@ async def test_bangumi_sends_preview_and_link_only(bili_parser, mock_bangumi, tm
     bili_parser.cfg.parser.bilibili.show_preview_detail = False
     sender = sender_module.MessageSender(bili_parser.cfg, renderer)
     event = MagicMock()
+    event.unified_msg_origin = "test:FriendMessage:1"
     event.chain_result.side_effect = lambda segments: segments
     event.send = AsyncMock()
 
