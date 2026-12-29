@@ -25,6 +25,9 @@ from .core.download import Downloader
 from .core.parsers import BaseParser, BilibiliParser, PixivParser
 from .core.render import Renderer
 from .core.sender import MessageSender
+from .core.stats import Stats, event_stats_session, track_outcome
+from .core.stats_commands import stats_reply
+from .core.stats_schedule import StatsSchedule
 from .core.utils import extract_json_url
 
 
@@ -38,6 +41,13 @@ class ParserPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.cfg = PluginConfig(config, context=context)
+        self.cfg.stats = Stats(
+            self.cfg.data_dir / "stats" / "stats.sqlite3",
+            self.cfg.timezone,
+            enabled=self.cfg.stats_enabled,
+            retention_days=self.cfg.stats_retention_days,
+        )
+        self.stats_schedule = StatsSchedule(self.cfg)
         # 渲染器
         self.renderer = Renderer(self.cfg)
         # 下载器
@@ -62,11 +72,15 @@ class ParserPlugin(Star):
         """加载、重载插件时触发"""
         # 加载渲染器资源
         await asyncio.to_thread(Renderer.load_resources)
+        await self.cfg.stats.initialize()
         # 注册解析器
         self._register_parser()
+        self.stats_schedule.start()
 
     async def terminate(self):
         """插件卸载时触发"""
+        await self.stats_schedule.stop()
+        await self.cfg.stats.close()
         # 关下载器里的会话
         await self.downloader.close()
         # 关所有解析器里的会话 (去重后的实例)
@@ -274,7 +288,10 @@ class ParserPlugin(Star):
             )
 
         # 解析
-        parse_res = await parser.parse(keyword, searched)
+        async with track_outcome(
+            self.cfg.stats, "parse", parser.platform.name, event_stats_session(event)
+        ):
+            parse_res = await parser.parse(keyword, searched)
 
         # 基于资源ID防抖
         resource_id = parse_res.get_resource_id()
@@ -301,6 +318,30 @@ class ParserPlugin(Star):
             event,
             parse_res,
             on_completion=on_completion,
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("解析统计")
+    async def session_stats(self, event: AstrMessageEvent, days: str = ""):
+        yield await stats_reply(self.cfg, event, days, global_scope=False)
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("全局解析统计")
+    async def global_stats(self, event: AstrMessageEvent, days: str = ""):
+        yield await stats_reply(self.cfg, event, days, global_scope=True)
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("开启解析统计")
+    async def enable_stats_schedule(self, event: AstrMessageEvent, hour: str = ""):
+        yield event.plain_result(
+            await self.stats_schedule.enable_for_event(event, hour, self._plugin_config_lock)
+        )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("关闭解析统计")
+    async def disable_stats_schedule(self, event: AstrMessageEvent):
+        yield event.plain_result(
+            await self.stats_schedule.disable_for_event(event, self._plugin_config_lock)
         )
 
     @filter.permission_type(filter.PermissionType.ADMIN)
