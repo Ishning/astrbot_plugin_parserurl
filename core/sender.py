@@ -38,10 +38,13 @@ from .exception import (
     ZeroSizeException,
 )
 from .render import Renderer
+from .stats import SendMetric, event_stats_session, track_outcome
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ParamSpec
 if TYPE_CHECKING:
     from astrbot.core.star.context import Context
+
+SendParams = ParamSpec("SendParams")
 
 class MessageSender:
     """
@@ -61,6 +64,21 @@ class MessageSender:
     def __init__(self, config: PluginConfig, renderer: Renderer):
         self.cfg = config
         self.renderer = renderer
+        self.stats = getattr(config, "stats", None)
+
+    async def _send(
+        self,
+        metric: SendMetric,
+        send: Callable[SendParams, Awaitable[bool | None]],
+        platform: str,
+        session: str,
+        *args: SendParams.args,
+        **kwargs: SendParams.kwargs,
+    ) -> None:
+        async with track_outcome(self.stats, metric, platform, session) as outcome:
+            result = await send(*args, **kwargs)
+            if result is False:
+                outcome("failure")
 
     def _to_file_uri(self, path: Path) -> str:
         if not path.is_absolute():
@@ -123,6 +141,7 @@ class MessageSender:
         self,
         result: ParseResult,
         plan: dict,
+        session: str = "",
     ) -> list[BaseMessageComponent]:
         """
         根据发送计划构建消息段列表
@@ -147,7 +166,11 @@ class MessageSender:
                 continue
 
             try:
-                path: Path = await cont.get_path()
+                async with track_outcome(
+                    self.stats, "download", result.platform.name, session,
+                    skipped=(DownloadLimitException,),
+                ):
+                    path: Path = await cont.get_path()
             except (DownloadLimitException, ZeroSizeException):
                 continue
             except DownloadException:
@@ -169,7 +192,11 @@ class MessageSender:
         # 重媒体处理
         for cont in plan["heavy"]:
             try:
-                path: Path = await cont.get_path()
+                async with track_outcome(
+                    self.stats, "download", result.platform.name, session,
+                    skipped=(DownloadLimitException,),
+                ):
+                    path: Path = await cont.get_path()
             except SizeLimitException:
                 logger.warning(f"此媒体超过设置的大小限制，已跳过发送。若需要发送请在后台配置修改‘整资源最大大小’配置")
                 continue
@@ -275,11 +302,13 @@ class MessageSender:
         sent = False
         completion_sent = False
         content_segs: list[BaseMessageComponent] = []
+        platform = result.platform.name
+        session = event_stats_session(event)
 
         # 预览卡片或文字兜底先行发送，完成表情不等待媒体下载
         if preview_segs:
             try:
-                await event.send(event.chain_result(preview_segs))
+                await self._send("send", event.send, platform, session, event.chain_result(preview_segs))
                 sent = True
                 completion_sent = True
                 if on_completion:
@@ -291,14 +320,14 @@ class MessageSender:
         try:
             # 生成正文，设置 plan 里的卡片标识防止重复生成
             plan["render_card"] = False
-            content_segs = await self._build_segments(result, plan)
+            content_segs = await self._build_segments(result, plan, session)
             
             # 策略
             if plan["force_merge"]:
                 # 剩下都合并
                 if content_segs:
                     merged_nodes = self._merge_segments_if_needed(event, content_segs, True)
-                    await event.send(event.chain_result(merged_nodes))
+                    await self._send("send", event.send, platform, session, event.chain_result(merged_nodes))
                     sent = True
                     
                 return sent, completion_sent
@@ -316,12 +345,12 @@ class MessageSender:
                     normal_segs.append(seg)
 
             if normal_segs:
-                await event.send(event.chain_result(normal_segs))
+                await self._send("send", event.send, platform, session, event.chain_result(normal_segs))
                 sent = True
             
             if heavy_segs:
                 for heavy_seg in heavy_segs:
-                    await event.send(event.chain_result([heavy_seg]))
+                    await self._send("send", event.send, platform, session, event.chain_result([heavy_seg]))
                     sent = True
 
             return sent, completion_sent
@@ -402,7 +431,9 @@ class MessageSender:
                 logger.warning(f"[{platform_name}] 平台发送结果为空，不执行发送")
                 return False
             try:
-                await event.send(event.chain_result(segs))
+                await self._send(
+                    "send", event.send, platform_id, event_stats_session(event), event.chain_result(segs)
+                )
                 completion_sent = True
                 await notify_completion()
             except Exception as e:
@@ -522,12 +553,18 @@ class MessageSender:
                     # await astrbotContext.send_message(context, session, chain)
                     # await context.send_message(session, chain)
                     if info_chain:
-                        await context.send_message(session, info_chain)
+                        await self._send(
+                            "subscription_send", context.send_message, result.platform.name, session,
+                            session, info_chain,
+                        )
                     if info_chain and media_chain:
                         await asyncio.sleep(0.5)
 
                     if media_chain:
-                        await context.send_message(session, media_chain)
+                        await self._send(
+                            "subscription_send", context.send_message, result.platform.name, session,
+                            session, media_chain,
+                        )
                     logger.info(f"[订阅发送成功] 通过机器人{platform} 发送到群: {g}")
                 except Exception as e:
                     logger.error(f"[订阅发送失败] 通过机器人{platform} 发送群 {g} 发送失败: {e}")
@@ -541,13 +578,19 @@ class MessageSender:
                     # await astrbotContext.send_message(context, session, chain)
                     # await context.send_message(session, chain)
                     if info_chain:
-                        await context.send_message(session, info_chain)
+                        await self._send(
+                            "subscription_send", context.send_message, result.platform.name, session,
+                            session, info_chain,
+                        )
 
                     if info_chain and media_chain:
                         await asyncio.sleep(0.5)
 
                     if media_chain:
-                        await context.send_message(session, media_chain)
+                        await self._send(
+                            "subscription_send", context.send_message, result.platform.name, session,
+                            session, media_chain,
+                        )
                     logger.info(f"[订阅发送成功] 通过机器人{platform} 发送到个人: {u}")
                 except Exception as e:
                     logger.error(f"[订阅发送失败] 通过机器人{platform} 发送个人 {u} 发送失败: {e}")
