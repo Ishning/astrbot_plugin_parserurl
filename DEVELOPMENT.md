@@ -43,7 +43,7 @@ flowchart TD
 | [core/config.py](core/config.py)、[_conf_schema.json](_conf_schema.json) | 配置读取、平台模板定义和默认值。 |
 | [core/stats.py](core/stats.py)、[core/stats_commands.py](core/stats_commands.py)、[core/stats_schedule.py](core/stats_schedule.py)、[core/stats_render.py](core/stats_render.py) | 记录与聚合统计，处理查询和定时任务，并用 Pillow 绘制统计卡片。 |
 
-统计数据库由插件生命周期管理，路径为 `cfg.data_dir/stats/stats.sqlite3`。统计图写入 `cfg.cache_dir`，随缓存清理。详细计数口径、查询范围和后台配置见[解析统计功能说明](doc/PARSER_STATS_PLAN.md)。
+插件通过 `StarTools.get_data_dir()` 将 `cfg.data_dir` 指向 AstrBot 根目录下的 `data/plugin_data/astrbot_plugin_parserurl/`，用于存放缓存、凭证、订阅状态和统计数据库。统计数据库位于该目录下的 `stats/stats.sqlite3`，由插件生命周期管理。统计图写入 `cfg.cache_dir`，随缓存清理。 [路径配置](core/config.py) · [解析统计功能说明](doc/PARSER_STATS_PLAN.md)
 
 ### 插件文件结构
 
@@ -74,7 +74,6 @@ astrbot_plugin_parserurl/
 │       ├── xhs.py           # 单文件平台示例
 │       ├── bilibili/        # 多模块平台和订阅任务示例
 │       └── pixiv/           # Pixiv 解析与订阅
-├── data/                    # 静态模板和命令数据
 ├── tests/
 │   ├── parsers/             # 各平台解析回归测试
 │   ├── test_stats.py        # 统计口径与出图测试
