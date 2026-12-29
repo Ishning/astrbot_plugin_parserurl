@@ -243,6 +243,14 @@ class PluginConfig(ConfigNode):
     parser_emoji_use_proxy: bool
 
     clean_cron: str
+    stats_enabled: bool
+    stats_schedule_enabled: bool
+    stats_schedule_targets: list[str]
+    stats_schedule_hour: int
+    stats_retention_days: int
+    stats_max_days: int
+    stats_top_targets: int
+    stats_mask_targets: bool
 
     parsers_template: list[dict[str, Any]]
 
