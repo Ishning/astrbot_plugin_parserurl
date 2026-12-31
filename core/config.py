@@ -14,6 +14,8 @@ from astrbot.core.star.context import Context
 from astrbot.api.star import StarTools
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_path
 
+from .font_presets import PRESET_FONT_FILES, download_font_presets, preset_font_path
+
 
 class ConfigNode:
     """
@@ -238,6 +240,9 @@ class PluginConfig(ConfigNode):
     common_timeout: int
 
     proxy: str | None
+    fallback_font_files: list[str]
+    font_download_presets: list[str]
+    preferred_font_files: list[str]
     parser_emoji_cdn: list[str]
     parser_emoji_style: str
     parser_emoji_use_proxy: bool
@@ -286,6 +291,11 @@ class PluginConfig(ConfigNode):
         self.cookie_dir = self.data_dir / "cookies"
         self.cookie_dir.mkdir(parents=True, exist_ok=True)
         self.default_template_file = self.plugin_dir / "default_template.json"
+        font_options = self._set_font_options(config)
+        preferred = [path for path in self.preferred_font_files if path in font_options]
+        if preferred != self.preferred_font_files:
+            self.preferred_font_files = preferred
+            config.save_config()
 
         # ---------- Parser ----------
         if not self.parsers_template:
@@ -300,6 +310,21 @@ class PluginConfig(ConfigNode):
     def _field_data(self, key: str) -> MutableMapping[str, Any]:
         group = self._field_groups.get(key)
         return self._data[group] if group else super()._field_data(key)
+
+    async def prepare_font_presets(self) -> None:
+        await download_font_presets(self.data_dir, self.font_download_presets, self.proxy)
+        self._set_font_options(self._data)
+
+    def _set_font_options(self, config: AstrBotConfig) -> list[str]:
+        item = config.schema["font_settings"]["items"]["preferred_font_files"]
+        labels = {path: Path(path).name for path in self.fallback_font_files}
+        for filename in PRESET_FONT_FILES.values():
+            path = preset_font_path(filename)
+            if (self.data_dir / path).is_file():
+                labels[path.as_posix()] = f"{filename}（预设）"
+        item["options"] = list(labels)
+        item["labels"] = list(labels.values())
+        return item["options"]
 
     def _migrate_grouped_config(self, config: AstrBotConfig) -> None:
         """迁移 AstrBot 保留的旧顶层字段，避免重载时覆盖新配置。"""
