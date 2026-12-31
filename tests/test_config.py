@@ -7,6 +7,7 @@ import pytest
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from core import config as config_module
 from core.config import PluginConfig
+from core.font_presets import download_font_presets
 
 
 def make_config(tmp_path, schema, parser):
@@ -123,10 +124,13 @@ def test_grouped_config_migrates_and_persists(monkeypatch, tmp_path):
         if item["type"] == "object"
         for key in item["items"]
     }
-    stats_fields = schema["stats_settings"]["items"]
-    assert set(grouped_fields) == set(legacy_values) | set(stats_fields)
-    for key, item in stats_fields.items():
-        assert getattr(config, key) == raw["stats_settings"][key] == item["default"]
+    default_groups = ("stats_settings", "font_settings")
+    assert set(grouped_fields) == set(legacy_values).union(
+        *(schema[group]["items"] for group in default_groups)
+    )
+    for group in default_groups:
+        for key, item in schema[group]["items"].items():
+            assert getattr(config, key) == raw[group][key] == item["default"]
     for key in legacy_values:
         group = grouped_fields[key]
         assert getattr(config, key) == legacy_values[key]
@@ -137,9 +141,54 @@ def test_grouped_config_migrates_and_persists(monkeypatch, tmp_path):
 
     config.add_blacklist("new-session")
     config.forward_threshold = 2
+    font_files = [
+        "files/font_settings/fallback_font_files/Test.ttf",
+        "files/font_settings/fallback_font_files/Test.otf",
+    ]
+    preferred = font_files[::-1]
+    config.fallback_font_files = font_files
+    config.preferred_font_files = [
+        *preferred,
+        "files/font_settings/fallback_font_files/Removed.ttf",
+    ]
     config.save_config()
     reloaded = AstrBotConfig(config_path=str(path), schema=schema)
     config = PluginConfig(reloaded, context)
     assert config.blacklist == ["blocked-session", "new-session"]
     assert config.forward_threshold == 2
+    assert config.fallback_font_files == font_files
+    assert config.preferred_font_files == preferred
+    font_item = reloaded.schema["font_settings"]["items"]["preferred_font_files"]
+    assert font_item["options"] == font_files
+    assert font_item["labels"] == ["Test.ttf", "Test.otf"]
+    saved = json.loads(path.read_text(encoding="utf-8-sig"))
+    assert saved["font_settings"]["preferred_font_files"] == preferred
     assert reloaded["parsers_template"] == [parser]
+
+
+@pytest.mark.asyncio
+async def test_cached_font_preset_is_selectable_next_to_uploads(monkeypatch, tmp_path):
+    schema = json.loads((Path(__file__).parents[1] / "_conf_schema.json").read_text())
+    parser = {
+        "__template_key": "bilibili", "enable": False, "use_proxy": False, "cookies": "",
+    }
+    raw = make_config(tmp_path, schema, parser)
+    upload = "files/font_settings/fallback_font_files/Custom.ttf"
+    preset = "files/font_settings/presets/notosanskr/NotoSansKR[wght].ttf"
+    target = tmp_path / preset
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"preset")
+    raw["font_settings"]["fallback_font_files"] = [upload]
+    raw["font_settings"]["preferred_font_files"] = [preset, upload]
+    monkeypatch.setattr(config_module.StarTools, "get_data_dir", lambda _: tmp_path)
+    context = MagicMock()
+    context.get_config.return_value = {}
+
+    config = PluginConfig(raw, context)
+    assert config.preferred_font_files == [preset, upload]
+    item = raw.schema["font_settings"]["items"]["preferred_font_files"]
+    assert item["options"] == [upload, preset]
+    download = MagicMock(side_effect=AssertionError("cached font should not download"))
+    monkeypatch.setattr("core.font_presets._download_font", download)
+    await download_font_presets(tmp_path, ["ko"], proxy=None)
+    download.assert_not_called()

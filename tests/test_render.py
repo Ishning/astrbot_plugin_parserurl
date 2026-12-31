@@ -2,9 +2,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from PIL import Image, ImageChops, ImageDraw
 
 from core.data import GraphicsContent, ParseResult, Platform
+from core.emoji import iter_text_units
 from core.render import (
     ExtraSectionData,
     FontSet,
@@ -75,3 +78,58 @@ async def test_card_layout_and_title_font(renderer, tmp_path, layout, has_cover)
     await renderer._draw_title(ctx, title.lines, title.font)
     assert renderer.text.await_args.args[3] is expected_font
     assert ctx.y_pos == 100 + title.height + renderer.SECTION_SPACING
+
+
+def test_configured_fonts_render_missing_glyphs_and_measure_with_same_face(
+    renderer, tmp_path
+):
+    filename = "files/font_settings/fallback_font_files/Test.ttf"
+    font_path = tmp_path / filename
+    font_path.parent.mkdir(parents=True)
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder([".notdef", "test"])
+    builder.setupCharacterMap({ord("이"): "test"})
+    pen = TTGlyphPen(None)
+    pen.moveTo((0, 0))
+    pen.lineTo((500, 0))
+    pen.lineTo((500, 500))
+    pen.lineTo((0, 500))
+    pen.closePath()
+    builder.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "test": pen.glyph()})
+    builder.setupHorizontalMetrics({".notdef": (1000, 0), "test": (600, 0)})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Test Font", "styleName": "Regular"})
+    builder.setupOS2()
+    builder.setupPost()
+    builder.save(font_path)
+
+    renderer.cfg = SimpleNamespace(
+        data_dir=tmp_path, fallback_font_files=[filename], preferred_font_files=[]
+    )
+    renderer.load_configured_resources()
+    font = renderer.fontset.text_font
+    fallback = font.font_for("이")
+    assert fallback.getname()[0] == "Test Font"
+    assert font.font_for("中") is font.font
+    width = fallback.getlength("이이")
+    assert renderer._wrap_text("이이이", width, font) == ["이이", "이"]
+    assert font.get_text_width("中이") == font.font.getlength("中") + fallback.getlength("이")
+
+    actual = Image.new("RGB", (100, 60), "white")
+    expected = actual.copy()
+    Renderer._draw_text_lines(
+        actual, (0, 0), [list(iter_text_units("中이"))], font, (0, 0, 0), {}
+    )
+    draw = ImageDraw.Draw(expected)
+    draw.text((0, font.baseline), "中", font=font.font, fill="black", anchor="ls")
+    draw.text(
+        (font.font.getlength("中"), font.baseline),
+        "이", font=fallback, fill="black", anchor="ls",
+    )
+    assert ImageChops.difference(actual, expected).getbbox() is None
+
+    renderer.cfg.preferred_font_files = [filename]
+    renderer.load_configured_resources()
+    font = renderer.fontset.text_font
+    assert font.font.getname()[0] == "Test Font"
+    assert font.font_for("中").getname()[0] != "Test Font"
