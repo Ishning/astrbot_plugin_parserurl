@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import ClassVar, ParamSpec, TypeVar
 
 import aiofiles
-from apilmoji.core import get_font_height
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
 from astrbot.api import logger
@@ -65,6 +65,8 @@ class FontInfo:
     font: ImageFont.FreeTypeFont
     line_height: int
     cjk_width: int
+    faces: tuple[tuple[ImageFont.FreeTypeFont, frozenset[int]], ...] = ()
+    baseline: int = 0
 
     def __hash__(self) -> int:
         """实现哈希方法以支持 @lru_cache"""
@@ -82,6 +84,14 @@ class FontInfo:
         else:
             return self.get_char_width(char)
 
+    @lru_cache(maxsize=1024)
+    def font_for(self, char: str) -> ImageFont.FreeTypeFont:
+        codepoint = ord(char)
+        for face, coverage in self.faces:
+            if codepoint in coverage:
+                return face
+        return self.font
+
     def get_text_width(self, text: str) -> float:
         """计算文本宽度，使用预计算的字符宽度优化性能
 
@@ -95,11 +105,44 @@ class FontInfo:
             return 0
 
         total_width = 0
+        if self.faces:
+            for face, group in groupby(
+                iter_text_units(text),
+                key=lambda unit: None if unit[1] else self.font_for(unit[0]),
+            ):
+                if face is None:
+                    total_width += sum(self.font.size for _ in group)
+                else:
+                    total_width += face.getlength("".join(value for value, _ in group))
+            return total_width
+
         for char, is_emoji in iter_text_units(text):
             total_width += (
                 self.font.size if is_emoji else self.get_char_width_fast(char)
             )
         return total_width
+
+    def draw_text(
+        self,
+        draw: ImageDraw.ImageDraw,
+        xy: tuple[float, float],
+        text: str,
+        fill: Color,
+        stroke_width: int = 0,
+    ) -> float:
+        x, y = xy
+        if not self.faces:
+            draw.text(xy, text, font=self.font, fill=fill, stroke_width=stroke_width)
+            return self.get_text_width(text)
+
+        for face, chars in groupby(text, key=self.font_for):
+            run = "".join(chars)
+            draw.text(
+                (x, y + self.baseline), run, font=face, fill=fill,
+                anchor="ls", stroke_width=stroke_width,
+            )
+            x += face.getlength(run)
+        return x - xy[0]
 
 
 @dataclass(eq=False, frozen=True, slots=True)
@@ -126,14 +169,58 @@ class FontSet:
     indicator_font: FontInfo
 
     @classmethod
-    def new(cls, font_path: Path):
+    def new(
+        cls,
+        font_path: Path,
+        *,
+        primary: Path | None = None,
+        fallbacks: tuple[Path, ...] = (),
+    ) -> "FontSet":
+        primary = primary or font_path
+        paths = dict.fromkeys((primary, *fallbacks, font_path))
+        sizes = {size for _, size in cls._FONT_SIZES}
+        available = {}
+        for path in paths:
+            try:
+                fonts = {size: ImageFont.truetype(path, size) for size in sizes}
+                coverage = frozenset()
+                if len(paths) > 1:
+                    with TTFont(path, lazy=True) as source:
+                        coverage = frozenset(
+                            codepoint
+                            for codepoint, glyph in (source.getBestCmap() or {}).items()
+                            if glyph != ".notdef"
+                        )
+                    if not coverage:
+                        raise ValueError("字体没有可用的 Unicode 字形")
+                available[path] = (fonts, coverage)
+            except Exception as exc:
+                if path == font_path:
+                    raise
+                logger.warning(f"跳过无法加载的卡片字体「{path.name}」: {exc}")
+
+        if primary not in available:
+            primary = font_path
+        ordered = [primary, *(path for path in available if path != primary)]
         font_infos: dict[str, FontInfo] = {}
         for name, size in cls._FONT_SIZES:
-            font = ImageFont.truetype(font_path, size)
+            font = available[primary][0][size]
+            faces = ()
+            if len(ordered) > 1:
+                faces = tuple(
+                    (available[path][0][size], available[path][1]) for path in ordered
+                )
+            baseline, descent = font.getmetrics()
+            if faces:
+                metrics = [face.getmetrics() for face, _ in faces]
+                baseline = max(ascent for ascent, _ in metrics)
+                descent = max(value for _, value in metrics)
             font_infos[f"{name}_font"] = FontInfo(
                 font=font,
-                line_height=get_font_height(font),
+                line_height=baseline + descent,
                 cjk_width=size,
+                faces=faces,
+                baseline=baseline,
             )
         return FontSet(**font_infos)
 
@@ -332,6 +419,35 @@ class Renderer:
         cls._load_video_button()
         cls._load_platform_logos()
 
+    def load_configured_resources(self) -> None:
+        self.load_resources()
+        root = self.cfg.data_dir.resolve()
+        paths: dict[str, Path] = {}
+        for entry in dict.fromkeys(
+            (*self.cfg.preferred_font_files, *self.cfg.fallback_font_files)
+        ):
+            try:
+                path = (root / entry).resolve()
+            except (OSError, RuntimeError, ValueError):
+                logger.warning(f"跳过无法解析的卡片字体路径「{Path(entry).name}」")
+                continue
+            if (
+                not path.is_relative_to(root)
+                or path.suffix.lower() not in {".ttf", ".otf"}
+            ):
+                logger.warning(f"跳过无效的卡片字体路径「{Path(entry).name}」")
+                continue
+            paths[entry] = path
+
+        preferred = self.cfg.preferred_font_files
+        primary = paths.get(preferred[0]) if preferred else None
+        if paths:
+            self.fontset = FontSet.new(
+                self.DEFAULT_FONT_PATH, primary=primary, fallbacks=tuple(paths.values())
+            )
+        else:
+            self.fontset = type(self).fontset
+
     @classmethod
     def _load_fonts(cls):
         """预加载自定义字体"""
@@ -399,11 +515,9 @@ class Renderer:
             for is_emoji, group in groupby(line, key=lambda unit: unit[1]):
                 if not is_emoji:
                     text = "".join(value for value, _ in group)
-                    draw.text(
-                        (current_x, y), text, font=font.font, fill=fill,
-                        stroke_width=stroke_width,
+                    current_x += font.draw_text(
+                        draw, (current_x, y), text, fill, stroke_width
                     )
-                    current_x += font.get_text_width(text)
                     continue
                 for value, _ in group:
                     if emoji_image := emojis.get(value):
@@ -1374,7 +1488,7 @@ class Renderer:
         text_y = img_y + (img_height - font_info.line_height) // 2
 
         # 绘制50%透明白色文字
-        draw.text((text_x, text_y), text, fill=(255, 255, 255), font=font_info.font)
+        font_info.draw_text(draw, (text_x, text_y), text, (255, 255, 255))
 
     def _draw_rounded_rectangle(
         self,
@@ -1463,7 +1577,7 @@ class Renderer:
     def _wrap_text(
         self, text: str | None, max_width: int, font_info: FontInfo
     ) -> list[str]:
-        """优化的文本自动换行算法，考虑中英文字符宽度相同
+        """按当前字体测宽换行，保留 emoji 序列和行首标点规则。
 
         Args:
             text: 要处理的文本
@@ -1492,36 +1606,44 @@ class Renderer:
 
             current_line = ""
             current_line_width = 0
+            run_face = None
+            run_text = ""
+            run_width = 0.0
 
             for next_char, is_emoji in iter_text_units(paragraph):
-                char_width = (
-                    font_info.font.size if is_emoji
-                    else font_info.get_char_width_fast(next_char)
+                face = (
+                    font_info.font_for(next_char)
+                    if font_info.faces and not is_emoji
+                    else None
                 )
-                # 如果当前行为空，直接添加字符
-                if not current_line:
-                    current_line = next_char
-                    current_line_width = char_width
-                    continue
-
-                # 如果是标点符号，直接添加到当前行（标点符号不应该单独成行）
-                if not is_emoji and is_punctuation(next_char):
-                    current_line += next_char
-                    current_line_width += char_width
-                    continue
-
-                # 测试添加下一个字符后的宽度
-                test_width = current_line_width + char_width
-
-                if test_width <= max_width:
-                    # 宽度合适，继续添加
-                    current_line += next_char
-                    current_line_width = test_width
+                if face is not None:
+                    same_run = face is run_face
+                    next_run = run_text + next_char if same_run else next_char
+                    next_width = face.getlength(next_run)
+                    char_width = next_width - (run_width if same_run else 0.0)
                 else:
-                    # 宽度超限，需要断行
+                    next_run = ""
+                    next_width = 0.0
+                    char_width = (
+                        font_info.font.size if is_emoji
+                        else font_info.get_char_width_fast(next_char)
+                    )
+
+                if (
+                    current_line
+                    and current_line_width + char_width > max_width
+                    and (is_emoji or not is_punctuation(next_char))
+                ):
                     lines.append(current_line)
-                    current_line = next_char
-                    current_line_width = char_width
+                    current_line = ""
+                    current_line_width = 0
+                    if face is not None:
+                        next_run = next_char
+                        next_width = char_width = face.getlength(next_char)
+
+                current_line += next_char
+                current_line_width += char_width
+                run_face, run_text, run_width = face, next_run, next_width
 
             # 保存最后一行
             if current_line:
