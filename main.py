@@ -66,19 +66,24 @@ class ParserPlugin(Star):
         self.key_pattern_list: list[tuple[str, re.Pattern[str]]] = []
         # config目录的下的配置json读写锁
         self._plugin_config_lock = asyncio.Lock()
+        self._font_preset_task: asyncio.Task[None] | None = None
 
 
     async def initialize(self):
         """加载、重载插件时触发"""
         # 加载渲染器资源
-        await asyncio.to_thread(Renderer.load_resources)
+        await asyncio.to_thread(self.renderer.load_configured_resources)
         await self.cfg.stats.initialize()
         # 注册解析器
         self._register_parser()
         self.stats_schedule.start()
+        self._font_preset_task = asyncio.create_task(self.cfg.prepare_font_presets())
 
     async def terminate(self):
         """插件卸载时触发"""
+        if self._font_preset_task is not None:
+            self._font_preset_task.cancel()
+            await asyncio.gather(self._font_preset_task, return_exceptions=True)
         await self.stats_schedule.stop()
         await self.cfg.stats.close()
         # 关下载器里的会话
