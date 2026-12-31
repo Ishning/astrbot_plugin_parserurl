@@ -196,6 +196,36 @@
             }
         }
     },
+    "font_settings": {
+        "description": "字体相关配置",
+        "type": "object",
+        "collapsed": true,
+        "items": {
+            "preferred_font_files": {
+                "description": "卡片主字体与备用顺序",
+                "hint": "保存配置并重新打开此页后，即可选择已上传或已下载的字体。第一项作为卡片主字体，后续选中的字体按顺序补齐缺字。留空时使用插件内置字体作为主字体。使用自定义主字体时，内置字体也可补齐缺字",
+                "type": "list",
+                "options": [],
+                "labels": [],
+                "default": []
+            },
+            "fallback_font_files": {
+                "description": "上传备用字体",
+                "hint": "支持上传多款 TTF 或 OTF 字体。上传的字体可选作卡片主字体。主字体缺字时，先尝试指定的备用字体，再按上传顺序尝试其余已上传字体",
+                "type": "file",
+                "file_types": ["ttf", "otf"],
+                "default": []
+            },
+            "font_download_presets": {
+                "description": "快捷下载字体",
+                "hint": "选择语言并保存后，插件会在后台从 Google Fonts 官方仓库下载字体。下载可能会受网络影响，请耐心等待。下载期间可继续使用插件的其他功能。下载完成后重新打开配置页，可在「卡片主字体与备用顺序」选择字体。下载失败的字体不会出现在候选列表，已有字体和卡片渲染仍可使用。可在日志查看失败原因，保持勾选并再次保存配置或重载插件即可重试。取消勾选会保留已下载的文件",
+                "type": "list",
+                "options": ["ko", "ja"],
+                "labels": ["韩文 · Noto Sans KR", "日文 · Noto Sans JP"],
+                "default": []
+            }
+        }
+    },
     "emoji_settings": {
         "description": "Emoji渲染配置",
         "type": "object",
