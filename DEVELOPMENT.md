@@ -72,8 +72,7 @@ astrbot_plugin_parserurl/
 │       ├── __init__.py      # 导入并导出平台解析器
 │       ├── base.py          # 路由和共享解析方法
 │       ├── xhs.py           # 单文件平台示例
-│       ├── bilibili/        # 多模块平台和订阅任务示例
-│       └── pixiv/           # Pixiv 解析与订阅
+│       └── bilibili/        # 多模块平台和订阅任务示例
 ├── tests/
 │   ├── parsers/             # 各平台解析回归测试
 │   ├── test_stats.py        # 统计口径与出图测试
