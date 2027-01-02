@@ -6,7 +6,7 @@ from typing import Any, ParamSpec, TypeVar
 
 import aiofiles
 import yt_dlp
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientConnectorError, ClientError, ClientSession, ClientTimeout
 from msgspec import Struct, convert
 from tqdm.asyncio import tqdm
 
@@ -15,6 +15,7 @@ from astrbot.api import logger
 from .config import PluginConfig
 from .constants import COMMON_HEADER
 from .exception import (
+    DownloadConnectionRefusedException,
     DownloadException,
     DurationLimitException,
     ParseException,
@@ -149,6 +150,10 @@ class Downloader:
                     await sleep(delay)
                     continue
                 logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
+                if isinstance(exc, ClientConnectorError) and isinstance(
+                    exc.os_error, ConnectionRefusedError
+                ):
+                    raise DownloadConnectionRefusedException from exc
                 raise DownloadException("媒体下载失败") from exc
         raise DownloadException("媒体下载失败")
 

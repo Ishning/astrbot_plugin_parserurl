@@ -34,6 +34,7 @@ from .data import (
 from .exception import (
     DownloadException,
     DownloadLimitException,
+    DurationLimitException,
     SizeLimitException,
     ZeroSizeException,
 )
@@ -142,15 +143,16 @@ class MessageSender:
         result: ParseResult,
         plan: dict,
         session: str = "",
-    ) -> list[BaseMessageComponent]:
+    ) -> tuple[list[BaseMessageComponent], int]:
         """
-        根据发送计划构建消息段列表
+        根据发送计划构建消息段列表，并统计超过大小限制的图片数量
 
         这里负责：
         - 下载媒体
         - 转换为 AstrBot 消息组件
         """
         segs: list[BaseMessageComponent] = []
+        oversized_images = 0
 
         # 合并转发时，卡片以内联形式作为一个消息段参与合并
         # 取消原分开的，只要有渲染卡片就统一加入前面消息列表中
@@ -171,11 +173,15 @@ class MessageSender:
                     skipped=(DownloadLimitException,),
                 ):
                     path: Path = await cont.get_path()
+            except SizeLimitException:
+                if isinstance(cont, (ImageContent, GraphicsContent)):
+                    oversized_images += 1
+                continue
             except (DownloadLimitException, ZeroSizeException):
                 continue
-            except DownloadException:
+            except DownloadException as exc:
                 if self.cfg.show_download_fail_tip:
-                    segs.append(Plain("此项媒体下载失败\n"))
+                    segs.append(Plain(f"{exc.user_message}\n"))
                 continue
 
             match cont:
@@ -198,11 +204,22 @@ class MessageSender:
                 ):
                     path: Path = await cont.get_path()
             except SizeLimitException:
-                logger.warning(f"此媒体超过设置的大小限制，已跳过发送。若需要发送请在后台配置修改‘整资源最大大小’配置")
-                continue
-            except DownloadException:
                 if self.cfg.show_download_fail_tip:
-                    segs.append(Plain("此项媒体下载失败\n"))
+                    segs.append(Plain(
+                        f"此项媒体超过插件配置的「资源最大大小」"
+                        f"（{self.cfg.source_max_size} MB），已跳过下载\n"
+                    ))
+                continue
+            except DurationLimitException:
+                if self.cfg.show_download_fail_tip:
+                    segs.append(Plain(
+                        f"此项媒体超过插件配置的「资源最大时长」"
+                        f"（{self.cfg.source_max_minute} 分钟），已跳过下载\n"
+                    ))
+                continue
+            except DownloadException as exc:
+                if self.cfg.show_download_fail_tip:
+                    segs.append(Plain(f"{exc.user_message}\n"))
                 continue
 
             match cont:
@@ -217,7 +234,13 @@ class MessageSender:
                 case FileContent():
                     segs.append(File(name=path.name, file=self._to_file_uri(path)))
 
-        return segs
+        return segs, oversized_images
+
+    def _image_size_limit_tip(self, count: int) -> Plain:
+        return Plain(
+            f"{count} 张图片超过插件配置的「资源最大大小」"
+            f"（{self.cfg.source_max_size} MB），已跳过下载"
+        )
 
     def _merge_segments_if_needed(
         self,
@@ -282,7 +305,7 @@ class MessageSender:
         group: SendGroup,
         text_segs: list[BaseMessageComponent] | None = None, #文本接收
         on_completion: Callable[[], Awaitable[None]] | None = None,
-    ) -> tuple[bool, bool]:
+    ) -> tuple[bool, bool, int]:
         plan = self._build_send_plan(
             result,
             group.contents,
@@ -302,6 +325,7 @@ class MessageSender:
         sent = False
         completion_sent = False
         content_segs: list[BaseMessageComponent] = []
+        oversized_images = 0
         platform = result.platform.name
         session = event_stats_session(event)
 
@@ -320,7 +344,7 @@ class MessageSender:
         try:
             # 生成正文，设置 plan 里的卡片标识防止重复生成
             plan["render_card"] = False
-            content_segs = await self._build_segments(result, plan, session)
+            content_segs, oversized_images = await self._build_segments(result, plan, session)
             
             # 策略
             if plan["force_merge"]:
@@ -330,11 +354,11 @@ class MessageSender:
                     await self._send("send", event.send, platform, session, event.chain_result(merged_nodes))
                     sent = True
                     
-                return sent, completion_sent
+                return sent, completion_sent, oversized_images
 
             # 4. 未触发以上的策略
             if not content_segs:
-                return sent, completion_sent
+                return sent, completion_sent, oversized_images
                 
             normal_segs = []
             heavy_segs = []
@@ -353,12 +377,12 @@ class MessageSender:
                     await self._send("send", event.send, platform, session, event.chain_result([heavy_seg]))
                     sent = True
 
-            return sent, completion_sent
+            return sent, completion_sent, oversized_images
 
         except Exception as e:
             seg_meta = self._collect_seg_meta(preview_segs + content_segs)
             logger.error(f"发送解析结果失败： error={e}, segments={seg_meta}")
-            return sent, completion_sent
+            return sent, completion_sent, oversized_images
 
     @staticmethod
     def _collect_seg_meta(segs: list[BaseMessageComponent]) -> list[dict[str, str]]:
@@ -406,6 +430,7 @@ class MessageSender:
         sent = False
         completion_sent = False
         completion_notified = False
+        oversized_images = 0
 
         async def notify_completion():
             nonlocal completion_notified
@@ -418,28 +443,41 @@ class MessageSender:
         for i, group in enumerate(groups):
             # 防止如果有多个 group 时重复发送文本，这里仅在最后一个 group 附带文字
             current_text_segs = segs if i == len(groups) - 1 else None
-            group_sent, group_completion_sent = await self._send_group(
+            group_sent, group_completion_sent, group_oversized_images = await self._send_group(
                 event, result, group, current_text_segs, notify_completion
             )
             sent = group_sent or sent
             completion_sent = group_completion_sent or completion_sent
+            oversized_images += group_oversized_images
 
         platform_name = result.platform.display_name
 
-        if not sent:
-            if not segs:
-                logger.warning(f"[{platform_name}] 平台发送结果为空，不执行发送")
-                return False
+        if not sent and segs:
             try:
                 await self._send(
                     "send", event.send, platform_id, event_stats_session(event), event.chain_result(segs)
                 )
+                sent = True
                 completion_sent = True
                 await notify_completion()
             except Exception as e:
                 seg_meta = self._collect_seg_meta(segs)
                 logger.error(f"发送解析结果失败： error={e}, segments={seg_meta}")
-                return False
+
+        if oversized_images and self.cfg.show_download_fail_tip:
+            tip = self._image_size_limit_tip(oversized_images)
+            try:
+                await self._send(
+                    "send", event.send, platform_id, event_stats_session(event), event.chain_result([tip])
+                )
+                sent = True
+                completion_sent = True
+                await notify_completion()
+            except Exception as e:
+                logger.error(f"发送图片超限提示失败： error={e}")
+
+        if not sent and not segs:
+            logger.warning(f"[{platform_name}] 平台发送结果为空，不执行发送")
 
         return completion_sent
 
@@ -478,7 +516,9 @@ class MessageSender:
             logger.debug("已开启 only_previewCard，跳过媒体内容的解析与发送。")
         else:
             plan["render_card"] = False
-            content_segs = await self._build_segments(result, plan)
+            content_segs, oversized_images = await self._build_segments(result, plan)
+            if oversized_images and self.cfg.show_download_fail_tip:
+                content_segs.append(self._image_size_limit_tip(oversized_images))
 
         info_segs = list(preview_segs)
         if dynamic_id:
