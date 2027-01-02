@@ -89,7 +89,7 @@ class Downloader:
         headers: dict[str, str] | None = None,
         proxy: str | None = None,
     ) -> Path:
-        """流式下载，增加降级策略"""
+        """流式下载，重试时沿用首次请求头"""
         if not file_name:
             file_name = generate_file_name(url)
         file_path = self.cfg.cache_dir / file_name
@@ -100,13 +100,6 @@ class Downloader:
         retries = self.cfg.download_retry_times
         for attempt in range(retries + 1):
             try:
-                if attempt > 0:
-                    logger.warning(f"[Downloader] 该下载降级了: {url}")
-                    request_headers = {
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                        "Accept": "*/*"
-                    }
-
                 async with self.client.get(
                     url, headers=request_headers, allow_redirects=True, proxy=proxy
                 ) as response:
@@ -148,7 +141,12 @@ class Downloader:
             except (ClientError, TimeoutError) as exc:
                 await safe_unlink(file_path)
                 if attempt < retries:
-                    await sleep(0.5 + attempt)
+                    delay = 0.5 + attempt
+                    logger.warning(
+                        f"媒体下载将在 {delay:g} 秒后重试（{attempt + 1}/{retries}），"
+                        f"原因：{type(exc).__name__}"
+                    )
+                    await sleep(delay)
                     continue
                 logger.exception(f"下载失败 | url: {url}, file_path: {file_path}")
                 raise DownloadException("媒体下载失败") from exc
