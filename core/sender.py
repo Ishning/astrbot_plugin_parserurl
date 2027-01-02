@@ -34,6 +34,7 @@ from .data import (
 from .exception import (
     DownloadException,
     DownloadLimitException,
+    DurationLimitException,
     SizeLimitException,
     ZeroSizeException,
 )
@@ -173,9 +174,9 @@ class MessageSender:
                     path: Path = await cont.get_path()
             except (DownloadLimitException, ZeroSizeException):
                 continue
-            except DownloadException:
+            except DownloadException as exc:
                 if self.cfg.show_download_fail_tip:
-                    segs.append(Plain("此项媒体下载失败\n"))
+                    segs.append(Plain(f"{exc.user_message}\n"))
                 continue
 
             match cont:
@@ -198,11 +199,22 @@ class MessageSender:
                 ):
                     path: Path = await cont.get_path()
             except SizeLimitException:
-                logger.warning(f"此媒体超过设置的大小限制，已跳过发送。若需要发送请在后台配置修改‘整资源最大大小’配置")
-                continue
-            except DownloadException:
                 if self.cfg.show_download_fail_tip:
-                    segs.append(Plain("此项媒体下载失败\n"))
+                    segs.append(Plain(
+                        f"此项媒体超过插件配置的「资源最大大小」"
+                        f"（{self.cfg.source_max_size} MB），已跳过下载\n"
+                    ))
+                continue
+            except DurationLimitException:
+                if self.cfg.show_download_fail_tip:
+                    segs.append(Plain(
+                        f"此项媒体超过插件配置的「资源最大时长」"
+                        f"（{self.cfg.source_max_minute} 分钟），已跳过下载\n"
+                    ))
+                continue
+            except DownloadException as exc:
+                if self.cfg.show_download_fail_tip:
+                    segs.append(Plain(f"{exc.user_message}\n"))
                 continue
 
             match cont:
