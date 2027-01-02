@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -251,7 +251,7 @@ async def test_preview_success_and_download_failure_are_independent(tmp_path):
     [
         (DurationLimitException, "skipped", "此项媒体超过插件配置的「资源最大时长」（15 分钟），已跳过下载\n"),
         (SizeLimitException, "skipped", "此项媒体超过插件配置的「资源最大大小」（90 MB），已跳过下载\n"),
-        (DownloadConnectionRefusedException, "failure", "连接音视频服务器时被拒绝，已跳过此项媒体。\n"),
+        (DownloadConnectionRefusedException, "failure", "连接音视频服务器时被拒绝，已跳过此项媒体\n"),
         (DownloadException, "failure", "此项媒体下载失败\n"),
     ],
 )
@@ -283,6 +283,50 @@ async def test_media_download_tip(tmp_path, show_tip, download_error, expected_o
     if show_tip:
         tip, = event.send.await_args.args[0]
         assert tip.text == expected_tip
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("show_tip, has_valid_image", [(True, True), (True, False), (False, True)])
+async def test_image_size_limit_tip_is_sent_once_per_result(tmp_path, show_tip, has_valid_image):
+    from astrbot.core.message.components import Image as ImageSegment, Plain
+
+    from core.data import GraphicsContent, ImageContent, ParseResult, Platform, SendGroup
+    from core.sender import MessageSender
+
+    async def download_oversized_image():
+        raise SizeLimitException
+
+    valid_images = [ImageContent(tmp_path / "image.jpg")] if has_valid_image else []
+    result = ParseResult(
+        platform=Platform("bilibili", "B 站"),
+        send_groups=[
+            SendGroup(contents=[ImageContent(asyncio.create_task(download_oversized_image()))]),
+            SendGroup(
+                contents=[GraphicsContent(asyncio.create_task(download_oversized_image())), *valid_images],
+                render_card=False,
+            ),
+        ],
+    )
+    stats = SimpleNamespace(record=AsyncMock())
+    config = SimpleNamespace(
+        stats=stats, forward_threshold=5, show_download_fail_tip=show_tip,
+        source_max_size=10, parser=SimpleNamespace(),
+    )
+    renderer = SimpleNamespace(render_card=AsyncMock(return_value=tmp_path / "preview.png"))
+    event = SimpleNamespace(
+        unified_msg_origin="chat-a", send=AsyncMock(), chain_result=lambda segments: segments,
+    )
+
+    assert await MessageSender(config, renderer).send_parse_result(event, result)
+
+    sent_segments = [seg for send_call in event.send.await_args_list for seg in send_call.args[0]]
+    assert sum(isinstance(seg, ImageSegment) for seg in sent_segments) == (2 if has_valid_image else 1)
+    assert sum(isinstance(seg, Plain) for seg in sent_segments) == int(show_tip)
+    if show_tip:
+        assert sent_segments[-1].text == "2 张图片超过插件配置的「资源最大大小」（10 MB），已跳过下载"
+    assert stats.record.await_args_list.count(
+        call("download", "skipped", "bilibili", "chat-a")
+    ) == 2
 
 
 @pytest.mark.asyncio
