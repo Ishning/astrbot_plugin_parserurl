@@ -15,8 +15,16 @@ class TipException(ParseException):
 class DownloadException(ParseException):
     """下载异常"""
 
+    user_message = "此项媒体下载失败"
+
     def __init__(self, message: str | None = None):
         super().__init__(message or "媒体下载失败")
+
+
+class DownloadConnectionRefusedException(DownloadException):
+    """下载连接被拒绝"""
+
+    user_message = "连接音视频服务器时被拒绝，已跳过此项媒体"
 
 
 class DownloadLimitException(DownloadException):
