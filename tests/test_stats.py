@@ -8,6 +8,12 @@ from zoneinfo import ZoneInfo
 import pytest
 from PIL import Image
 
+from core.exception import (
+    DownloadConnectionRefusedException,
+    DownloadException,
+    DurationLimitException,
+    SizeLimitException,
+)
 from core.stats import Stats, subscription_sessions, track_outcome
 from core.stats_commands import UNMASKED_TARGETS_NOTICE, stats_reply
 from core.stats_render import render_stats
@@ -236,6 +242,47 @@ async def test_preview_success_and_download_failure_are_independent(tmp_path):
     snapshot = await stats.snapshot(1, "chat-a")
     assert snapshot.totals["download"].failures() == "1 / 1"
     assert snapshot.totals["send"].failures() == "0 / 1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("show_tip", [True, False])
+@pytest.mark.parametrize(
+    "download_error, expected_outcome, expected_tip",
+    [
+        (DurationLimitException, "skipped", "此项媒体超过插件配置的「资源最大时长」（15 分钟），已跳过下载\n"),
+        (SizeLimitException, "skipped", "此项媒体超过插件配置的「资源最大大小」（90 MB），已跳过下载\n"),
+        (DownloadConnectionRefusedException, "failure", "连接音视频服务器时被拒绝，已跳过此项媒体。\n"),
+        (DownloadException, "failure", "此项媒体下载失败\n"),
+    ],
+)
+async def test_media_download_tip(tmp_path, show_tip, download_error, expected_outcome, expected_tip):
+    from core.data import ParseResult, Platform, VideoContent
+    from core.sender import MessageSender
+
+    async def download():
+        raise download_error
+
+    stats = SimpleNamespace(record=AsyncMock())
+    config = SimpleNamespace(
+        stats=stats, forward_threshold=5, show_download_fail_tip=show_tip,
+        source_max_minute=15, source_max_size=90, parser=SimpleNamespace(),
+    )
+    renderer = SimpleNamespace(render_card=AsyncMock(return_value=tmp_path / "preview.png"))
+    result = ParseResult(
+        platform=Platform("bilibili", "B 站"),
+        contents=[VideoContent(asyncio.create_task(download()))],
+    )
+    event = SimpleNamespace(
+        unified_msg_origin="chat-a", send=AsyncMock(), chain_result=lambda segments: segments,
+    )
+
+    assert await MessageSender(config, renderer).send_parse_result(event, result)
+
+    stats.record.assert_any_await("download", expected_outcome, "bilibili", "chat-a")
+    assert event.send.await_count == (2 if show_tip else 1)
+    if show_tip:
+        tip, = event.send.await_args.args[0]
+        assert tip.text == expected_tip
 
 
 @pytest.mark.asyncio

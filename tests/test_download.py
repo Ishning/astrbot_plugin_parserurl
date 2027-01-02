@@ -1,13 +1,16 @@
 from asyncio import TimeoutError
 from collections import defaultdict
 from contextlib import asynccontextmanager
+from errno import ECONNREFUSED, ENETUNREACH
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from aiohttp import ClientConnectorError
 
 from core import download as download_module
 from core.constants import COMMON_HEADER
+from core.exception import DownloadConnectionRefusedException, DownloadException
 
 
 BILIBILI_HEADERS = {
@@ -103,3 +106,35 @@ async def test_stream_download_retries_with_original_headers(
     assert warning.call_args_list == [
         call("媒体下载将在 0.5 秒后重试（1/1），原因：TimeoutError")
     ] * len(urls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_number, expected_error",
+    [(ECONNREFUSED, DownloadConnectionRefusedException), (ENETUNREACH, DownloadException)],
+)
+async def test_stream_download_classifies_final_connection_error(
+    monkeypatch, tmp_path, error_number, expected_error
+):
+    url = "https://cdn.example/media"
+    connection = SimpleNamespace(host="cdn.example", port=443, ssl=True)
+    error = ClientConnectorError(connection, OSError(error_number, "mock connection error"))
+    request = MagicMock(side_effect=error)
+    monkeypatch.setattr(
+        download_module, "ClientSession", MagicMock(return_value=SimpleNamespace(get=request))
+    )
+    monkeypatch.setattr(download_module, "safe_unlink", AsyncMock())
+    monkeypatch.setattr(download_module, "sleep", AsyncMock())
+    monkeypatch.setattr(download_module, "logger", MagicMock())
+    downloader = download_module.Downloader(
+        SimpleNamespace(
+            cache_dir=tmp_path, source_max_size=1, download_timeout=1, download_retry_times=2
+        )
+    )
+
+    with pytest.raises(expected_error) as raised:
+        await downloader.streamd(url)
+
+    assert type(raised.value) is expected_error
+    assert raised.value.__cause__ is error
+    assert request.call_count == 3
