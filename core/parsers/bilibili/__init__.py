@@ -540,6 +540,11 @@ class BilibiliParser(BaseParser):
                 video=video, page_index=page_info.index
             )
             if page_info.duration > self.cfg.max_duration:
+                logger.warning(
+                    f"B 站视频 {video_info.bvid} P{page_info.index + 1} 时长为 "
+                    f"{page_info.duration} 秒，超过资源时长上限 "
+                    f"{self.cfg.max_duration} 秒，已跳过下载"
+                )
                 raise DurationLimitException
             if a_url is not None:
                 return await self.downloader.download_av_and_merge(
