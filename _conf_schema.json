@@ -904,7 +904,7 @@
                     },
                     "nsfw_blur_strength": {
                         "description": "R18 封面模糊程度",
-                        "hint": "仅在“模糊封面并以 PDF 发送正文”模式生效；数值越大越模糊，100 为最大模糊",
+                        "hint": "仅在“模糊封面并以 PDF 发送正文”模式生效；数值越大越模糊，100 为最大模糊。没有相关Cookie/Token时将拒绝解析发送",
                         "type": "int",
                         "slider": {
                             "min": 30,
@@ -915,7 +915,7 @@
                     },
                     "max_manga_pages": {
                         "description": "静态多页作品最大页数",
-                        "hint": "漫画、普通多页插画及 R18 PDF 发送最大页数",
+                        "hint": "漫画、普通多页插画及 PDF 发送最大页数",
                         "type": "int",
                         "slider": {
                             "min": 1,
